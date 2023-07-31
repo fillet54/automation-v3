@@ -2,6 +2,8 @@ import click
 from pathlib import Path
 from waitress import serve
 import sqlite3
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from . import app
 
@@ -9,9 +11,10 @@ from ..models.workspace import Workspace
 
 @click.command()
 @click.option('--port', default=8080, help="HTTP port number")
-@click.option('--dbpath', default='./requirements.db', help="HTTP port number")
+@click.option('--dbpath', default='./automationv3.db', help="HTTP port number")
 @click.option('--workspace_path', default='./', help="Should point to git repo")
-def start_server(port, dbpath, workspace_path):
+@click.option('--debug', is_flag=True, help="Run in debug mode")
+def start_server(port, dbpath, workspace_path, debug):
     print(f"""\
                 _                        _   _              __      ______  
      /\        | |                      | | (_)             \ \    / /___ \ 
@@ -25,10 +28,15 @@ def start_server(port, dbpath, workspace_path):
 
     Server started: http://localhost:{port}/
 
+
     """)
 
     app.config['DB_PATH'] = Path(dbpath).resolve()
     app.config['WORKSPACE_PATH'] = Path(workspace_path).resolve()
+
+    engine = create_engine(f"sqlite:///{app.config['DB_PATH']}")
+    app.config['DB_ENGINE'] = engine
+    app.config['DB_SESSION_MAKER'] = sessionmaker(engine)
 
 
     # Create DB and enable WAL
@@ -39,10 +47,10 @@ def start_server(port, dbpath, workspace_path):
     Workspace.ensure_db(sqlite_conn)
 
 
+    if debug:
+        app.run(port=port, debug=True)
+    else:
+        serve(app, port=port, threads=8)
 
-    serve(app, port=port)
-
-
-start_server()
 
 

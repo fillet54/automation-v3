@@ -1,8 +1,7 @@
-from flask import Flask, render_template, g
+from flask import Flask, render_template, g, redirect, url_for
 
-from .views.requirement_views import requirements
-from .views.workspace_views import workspace, index as workspace_index 
-from .views.editor_views import editor
+from .views import requirements, editor, workspace
+from .models import get_workspaces
 
 app = Flask(__name__)
 app.register_blueprint(requirements, url_prefix='/requirements')
@@ -11,7 +10,11 @@ app.register_blueprint(editor, url_prefix='/editor')
 
 @app.route('/')
 def index():
-    return workspace_index(id=0,)
+    workspaces = get_workspaces()
+    workspace = workspaces[0]
+
+    return redirect(url_for('workspace.index', path=workspace.id))
+
 
 @app.route("/static/<path:filename>")
 def serve_static(filename):
@@ -24,3 +27,6 @@ def close_db(error):
     """Closes the database again at the end of the request."""
     if hasattr(g, 'sqlite_db'):
         g.sqlite_db.close()
+
+    if hasattr(g, 'session'):
+        g.session.close()
