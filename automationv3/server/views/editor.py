@@ -4,10 +4,14 @@ import json
 from itertools import groupby
 from flask import Blueprint, render_template, request, abort, current_app, make_response
 
-from automationv3.framework import edn
-from automationv3.models import Testcase, Document
+from automationv3.framework import edn, EdnTestCase
+from automationv3.models import Document
 
-from ..models import get_workspaces, get_editor, get_document
+from automationv3.requirements.models import Requirement 
+from automationv3.jobqueue import sqlqueue
+from automationv3.database import get_db
+
+from ..models import db, get_workspaces, get_editor, get_document
 
 editor = Blueprint('editor', __name__,
                         template_folder='templates')
@@ -66,7 +70,7 @@ def update_tabs(id, document_id):
     return resp
 
 visual_editors = {
-    'application/rvt+edn': 'partials/editor_rvt.html'
+    'application/rvt': 'partials/editor_rvt.html'
 }
 
 @editor.route("<id>/content", methods=["GET"])
@@ -84,9 +88,9 @@ def content(id):
 
     if raw:
         template = 'partials/editor.html'
-    elif active_document.mime == 'application/rvt+edn':
+    elif active_document.mime == 'application/rvt':
         template = visual_editors[active_document.mime]
-        testcase = Testcase(active_document)
+        testcase = EdnTestCase(active_document.path.name, active_document.content)
     else:
         template = 'partials/editor.html'
 
@@ -109,7 +113,10 @@ def section(id):
 
     editor = get_editor(id)
     document = editor.active_document
-    testcase = Testcase(document)
+    testcase = EdnTestCase(document.path.name, document.content)
+
+    if section == -1: # add new section
+        testcase.statements.append('')
 
     if edit:
         template = 'partials/editor_rvt_section_edit.html'
@@ -161,11 +168,13 @@ def update_testcase(id, document_id):
 
     editor = get_editor(id)
     document = get_document(document_id)
-    testcase = Testcase(document)
+    testcase = EdnTestCase(document.path.name, document.content)
     
     triggers = {'tab-action': 'save-draft'}
 
     modified, shifted = testcase.update_statement(section, value)
+    document.save_draft(testcase.text)
+
     triggers[f'updated-section'] = {'updated': {o:n for o,n in shifted}}
 
     template = 'partials/editor_rvt_section.html'
@@ -178,3 +187,23 @@ def update_testcase(id, document_id):
     resp.headers['Hx-Trigger'] = json.dumps(triggers)
     return resp
 
+@editor.route("<id>/run_test/<document_id>", methods=["POST"])
+def run_test(id, document_id):
+    q = sqlqueue.SQLPriorityQueue(get_db())
+    document = get_document(document_id)
+
+    # This is where we would actually create a job
+    # jobqueue.Job(client_id, body)
+    # framework.TestJob(body, client_id=None, content_type='automationv3/edn')
+    # framework.BatchTestJob(
+    #    [TestJob(body1), 
+    #     TestJob(body2),
+    #     TestJob(body3)], client_id=client_id, content_type='automationv3/edn')
+    job = {
+            "Content-Type": edn.Keyword('edn', namespace='automationv3'),
+            "body": document.content
+    }
+
+    q.put(edn.writes(job))
+
+    return make_response('SUCCESS', 200)
