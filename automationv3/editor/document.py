@@ -3,7 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from automationv3.framework import edn
+from ..framework import edn
+from ..database import get_db
 
 def table_exists(conn, table_name):
     cursor = conn.execute("""
@@ -31,7 +32,7 @@ def guess_mime(path):
         content = path.read_text()
         try:
             parsed_content = edn.read(content)
-            if isinstance(parsed_content, edn.Map):
+            if isinstance(parsed_content, (str, edn.List)):
                 mime = 'application/rvt+edn'
             else:
                 mime = 'application/rvt'
@@ -226,3 +227,8 @@ class Document:
     def __hash__(self):
         return hash(self.path)
 
+def get_document(id):
+    if id is not None:
+        conn = get_db()
+        return Document(conn, id)
+    return None

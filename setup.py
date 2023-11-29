@@ -5,7 +5,7 @@ with open("README.md", "r") as fh:
 
 setuptools.setup(
     name="automation-v3", # Replace with your own username
-    version="0.0.1",
+    version="3.0.0",
     author="Phillip Gomez",
     author_email="phillip.gomez@ngc.com",
     description="An automation test framework",
@@ -21,6 +21,6 @@ setuptools.setup(
     python_requires='>=3.10',
     include_package_data=True,
     entry_points = {
-        'console_scripts': ['automation-v3=automationv3.server.__main__:start_server'],
+        'console_scripts': ['automation-v3=automationv3.editor.__main__:main'],
     }
 )

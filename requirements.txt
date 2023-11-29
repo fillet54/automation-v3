@@ -1,8 +1,10 @@
 flask
 jinja2
 waitress
-click
 docutils
+docopt
+schema 
+alembic
 
 Sphinx
 sphinx-rtd-theme
