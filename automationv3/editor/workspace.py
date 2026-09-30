@@ -1,176 +1,110 @@
+"""Workspaces: a git worktree's rvts directory, shown as a file tree"""
+
+from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
-from contextlib import closing
+import json
+import re
 import subprocess
 
-from flask import current_app, abort
-
-from .treeviews import Treeview, FilesystemTreeNode
-from .editor import Editor
+from flask import Blueprint, current_app, render_template, request, abort, make_response
 
 from ..database import get_db
+from .editor import add_document, select_document
 
 
-# Helpers
-def table_exists(conn, table_name):
-    cursor = conn.execute(
-        """
-        SELECT name
-        FROM sqlite_master
-        WHERE type='table' AND name= ?
-    """,
-        (table_name,),
+class FileNode:
+    """A file or directory within a root directory.
+
+    Every node keeps a reference to its root node and refuses to be
+    created for a path outside of that root."""
+
+    def __init__(self, path, root=None):
+        if root is None:
+            self.root = self
+            self.path = Path(path).resolve()
+        else:
+            self.root = root
+            self.path = (root.path / path).resolve()
+            if not self.path.is_relative_to(root.path):
+                raise ValueError(f"'{self.path}' is not within '{root.path}'")
+
+    def children(self):
+        return [FileNode(child, self.root) for child in self.path.iterdir()]
+
+    @property
+    def name(self):
+        return self.path.name
+
+    @property
+    def relative_path(self):
+        return self.path.relative_to(self.root.path)
+
+    @property
+    def is_root(self):
+        return self.path == self.root.path
+
+    def is_dir(self):
+        return self.path.is_dir()
+
+    def is_file(self):
+        return self.path.is_file()
+
+    def __eq__(self, other):
+        if isinstance(other, FileNode):
+            return self.path == other.path
+        return self.path == Path(other)
+
+    def __hash__(self):
+        return hash(self.path)
+
+    def __lt__(self, other):
+        return self.path < other.path
+
+    def __str__(self):
+        return str(self.path)
+
+    def __repr__(self):
+        return f"FileNode('{self.path}')"
+
+
+def expanded_nodes(conn, workspace_id, root):
+    """The set of nodes under `root` that are expanded in the tree view"""
+    rows = conn.execute(
+        "SELECT path FROM expanded_nodes WHERE workspace_id = ?", (workspace_id,)
     )
-    return len(cursor.fetchall()) != 0
+    return {FileNode(row[0], root) for row in rows}
 
 
+def toggle_expanded(conn, workspace_id, node):
+    params = (workspace_id, str(node.relative_path))
+    with conn:
+        deleted = conn.execute(
+            "DELETE FROM expanded_nodes WHERE workspace_id = ? AND path = ?", params
+        ).rowcount
+        if not deleted:
+            conn.execute(
+                "INSERT INTO expanded_nodes(workspace_id, path) VALUES (?, ?)", params
+            )
+
+
+@dataclass
 class Workspace:
-    @staticmethod
-    def ensure_db(conn):
-        Editor.ensure_db(conn)
-        Treeview.ensure_db(conn)
-        if not table_exists(conn, "workspaces"):
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspaces(
-                    id TEXT PRIMARY KEY
-                )
-            """
-            )
-            conn.commit()
-        if not table_exists(conn, "workspace_editors"):
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspace_editors(
-                    id INTEGER PRIMARY KEY,
-                    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
-                    editor_id INTEGER REFERENCES editors(id) ON DELETE CASCADE
-                )
-            """
-            )
-            conn.commit()
-        if not table_exists(conn, "workspace_treeviews"):
-            conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS workspace_treeviews(
-                    id INTEGER PRIMARY KEY,
-                    type TEXT,
-                    workspace_id TEXT REFERENCES workspaces(id) ON DELETE CASCADE,
-                    treeview_id INTEGER REFERENCES treeviews(id) ON DELETE CASCADE
-                )
-            """
-            )
-            conn.commit()
+    """A git worktree's rvts directory, named by its branch"""
 
-    def __init__(self, id, conn, workspace_root):
-        self.id = id
-        self.conn = conn
+    id: str
+    root: Path
+    editor_id: int
 
-        # TODO: Should persist this to determine if a workspace is gone
-        self.root = workspace_root
-
-        self._editors = None
-        self._filesystem_tree = None
-
-        self.ensure_self()
-
-    def ensure_self(self):
-        cursor = self.conn.execute(
-            """
-            SELECT COUNT(*)
-            FROM workspaces
-            WHERE id = ?
-        """,
-            (self.id,),
-        )
-        row = cursor.fetchone()
-        workspace_exists = row[0] == 1
-
-        if not workspace_exists:
-            cursor = self.conn.cursor()
-            cursor.execute(
-                """
-                INSERT INTO workspaces(id)
-                VALUES (?)
-            """,
-                (self.id,),
-            )
-            self.conn.commit()
-            cursor.close()
-
-            # Create editor
-            self.editors = [Editor.create(self.conn)]
-            with closing(self.conn.cursor()) as c:
-                c.execute(
-                    """
-                    INSERT INTO workspace_editors(workspace_id, editor_id)
-                    VALUES (?, ?)
-                """,
-                    (self.id, self.editors[0].id),
-                )
-                self.conn.commit()
-
-            # Create Filesystem Treeview
-            self._filesystem_treeview = Treeview.create(
-                self.conn, self.root, FilesystemTreeNode
-            )
-            with closing(self.conn.cursor()) as c:
-                c.execute(
-                    """
-                    INSERT INTO workspace_treeviews(workspace_id, treeview_id, type)
-                    VALUES (?, ?, 'filesystem')
-                """,
-                    (self.id, self._filesystem_treeview.id),
-                )
-                self.conn.commit()
-
-    def editors(self, id=None):
-        if id is not None:
-            return Editor(self.conn, id)
-
-        if self._editors is None:
-            # return first editor
-            cursor = self.conn.execute(
-                """
-                SELECT editor_id
-                FROM workspace_editors
-                WHERE workspace_id = ?
-            """,
-                (str(self.id),),
-            )
-            rows = cursor.fetchall()
-
-            if rows is None:
-                self._editors = []
-            else:
-                self._editors = [Editor(self.conn, row[0]) for row in rows]
-        return self._editors
-
-    def active_editor(self):
-        return self.editors()[0]
-
-    def filesystem_tree(self):
-        if self._filesystem_tree is None:
-            cursor = self.conn.execute(
-                """
-                SELECT treeview_id
-                FROM workspace_treeviews
-                WHERE workspace_id = ? AND type = 'filesystem'
-            """,
-                (self.id,),
-            )
-            row = cursor.fetchone()
-            self._filesystem_tree = Treeview(self.conn, row[0], FilesystemTreeNode)
-        return self._filesystem_tree
+    @cached_property
+    def root_node(self):
+        return FileNode(self.root)
 
 
-def get_workspaces(id=None):
-    conn = get_db()
-    root = current_app.config["WORKSPACE_PATH"]
-
-    # A workspace id is the branch name of the git repo pointed
-    # to at the root
+def find_worktrees(repo):
+    """Maps each branch checked out in `repo` to its rvts directory"""
     output = subprocess.check_output(
-        ["git", "worktree", "list", "--porcelain"], cwd=root
+        ["git", "worktree", "list", "--porcelain"], cwd=repo
     )
     output = output.decode("utf-8").splitlines()
     output = zip(output[::4], output[1::4], output[2::4], output[3::4])
@@ -179,14 +113,110 @@ def get_workspaces(id=None):
         worktree_root = Path(worktree[len("worktree") + 1 :]) / "rvts"
         name = branch[len("branch refs/heads/") :]
         worktrees[name] = worktree_root
+    return worktrees
 
-    if id is None:
-        return [
-            Workspace(id, conn, worktree_root)
-            for id, worktree_root in worktrees.items()
-        ]
 
-    if id in worktrees:
-        return Workspace(id, conn, worktrees[id])
+def get_workspace(conn, id, root):
+    """The workspace `id`, creating it (and its editor) on first use"""
+    row = conn.execute(
+        "SELECT editor_id FROM workspaces WHERE id = ?", (id,)
+    ).fetchone()
+    if row is not None:
+        return Workspace(id, root, row[0])
 
-    abort(404)
+    with conn:
+        editor_id = conn.execute(
+            "INSERT INTO editors(active_tab) VALUES (NULL)"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO workspaces(id, editor_id) VALUES (?, ?)", (id, editor_id)
+        )
+    return Workspace(id, root, editor_id)
+
+
+# Views
+
+bp = Blueprint("workspace", __name__)
+
+
+def worktrees():
+    return find_worktrees(current_app.config["WORKSPACE_PATH"])
+
+
+def workspace_or_404(id):
+    root = worktrees().get(id)
+    if root is None:
+        abort(404)
+    return get_workspace(get_db(), id, root)
+
+
+def node_or_404(workspace, path):
+    """The tree node for `path` (relative to the workspace root)"""
+    try:
+        return FileNode(path, workspace.root_node)
+    except ValueError:
+        abort(404)
+
+
+@bp.route("/<path:id>", methods=["GET"])
+def index(id):
+    return render_template(
+        "workspace.html", workspaces=list(worktrees()), workspace=workspace_or_404(id)
+    )
+
+
+# TreeView
+@bp.app_template_filter()
+def is_dir(paths):
+    return [p for p in paths if p.is_dir()]
+
+
+@bp.app_template_filter()
+def is_file(paths):
+    return [p for p in paths if p.is_file()]
+
+
+@bp.app_template_filter()
+def as_id(path):
+    return re.sub(r"[^a-zA-Z0-9]", "--", str(path))
+
+
+def render_tree(workspace, node):
+    return render_template(
+        "partials/treeitem.html",
+        workspace=workspace,
+        node=node,
+        opened=expanded_nodes(get_db(), workspace.id, workspace.root_node),
+    )
+
+
+@bp.route("/<path:id>/tree", methods=["GET"])
+def tree(id):
+    ws = workspace_or_404(id)
+    return render_tree(ws, ws.root_node)
+
+
+@bp.route("/<path:id>/expand", methods=["POST"])
+def expand(id):
+    ws = workspace_or_404(id)
+    node = node_or_404(ws, request.args.get("path", ""))
+    toggle_expanded(get_db(), ws.id, node)
+    return render_tree(ws, node)
+
+
+@bp.route("/<path:id>/open", methods=["POST"])
+def open_document(id):
+    ws = workspace_or_404(id)
+    node = node_or_404(ws, request.args.get("path", ""))
+    if not node.is_file():
+        abort(404)
+
+    conn = get_db()
+    document = add_document(conn, ws.editor_id, node.path)
+    select_document(conn, ws.editor_id, document.id)
+
+    resp = make_response("Success")
+    resp.headers["Hx-Trigger"] = json.dumps(
+        {"tab-action": "open", "editor-content-update": True}
+    )
+    return resp

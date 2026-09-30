@@ -4,7 +4,7 @@ waitress
 docutils
 docopt
 schema 
-alembic
+requests
 
 Sphinx
 sphinx-rtd-theme
