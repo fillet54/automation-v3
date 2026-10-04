@@ -10,6 +10,10 @@ import subprocess
 from flask import Blueprint, current_app, render_template, request, abort, make_response
 
 from ..database import get_db
+from ..framework.closure import CORE, resolve
+from ..framework.rst import write_html_parts
+from ..framework.testcase import get_statements
+from .document import is_binary
 from .editor import add_document, select_document
 
 
@@ -220,3 +224,50 @@ def open_document(id):
         {"tab-action": "open", "editor-content-update": True}
     )
     return resp
+
+
+# Read-only script viewer
+
+
+def render_file(path):
+    """The file as HTML parts for display"""
+    if is_binary(path):
+        return None
+    text = path.read_text()
+    if path.suffix == ".rvt":
+        return [statement.html for statement in get_statements(text)]
+    if path.suffix == ".rst":
+        return write_html_parts([text])
+    return None
+
+
+def render_view(ws, node, errors=None):
+    relpath = str(node.relative_path)
+    closure = None
+    if node.path.suffix == ".rvt" and node.path.name != CORE:
+        closure = resolve(ws.root, relpath)
+    text = None
+    try:
+        parts = render_file(node.path)
+    except Exception as e:  # unreadable script: show it raw
+        parts, errors = None, (errors or []) + [f"Could not render: {e}"]
+    if parts is None and not is_binary(node.path):
+        text = node.path.read_text()
+    return render_template(
+        "partials/script_view.html",
+        workspace=ws,
+        path=relpath,
+        parts=parts,
+        text=text,
+        closure=closure,
+        errors=(errors or []) + (closure.errors if closure else []),
+    )
+
+
+@bp.route("/<path:id>/view", methods=["GET"])
+def view(id):
+    ws = workspace_or_404(id)
+    node = node_or_404(ws, request.args.get("path", ""))
+    if not node.is_file():
+        abort(404)
+    return render_view(ws, node)
