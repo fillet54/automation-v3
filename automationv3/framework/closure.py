@@ -1,34 +1,47 @@
 """Script closures: everything a script needs, resolved statically
 
-A script's closure is the core.rvt chain from the root script path down
-to the script's folder, then the core.rvt of every folder it imports
-with `(import folder)`, then the script itself. That is also the load
-order. Nothing is executed to resolve it.
+Scripts and core.rst files are reStructuredText documents whose code is
+in rvt blocks (see document.py). A script's closure is the core.rst
+chain from the root script path down to the script's folder, then the
+core.rst of every folder it imports with `(import folder)`, then the
+script itself. That is also the load order. Nothing is executed to
+resolve it.
 
-core.rvt files hold definitions (`def`, `defn`); scripts only use them.
-A deeper core.rvt in the chain overrides a shallower one, but an import
+Definitions (`def`, `defn`, `defblock`) live in core.rst files and may
+also appear in a script, typically in its definitions section, an rvt
+block marked `:definitions:` that comes before any step.
+
+A deeper core.rst in the chain overrides a shallower one, but an import
 never overrides a name the chain defines: imports only add definitions.
-Declarations (`uut`, `environments`) may appear in any core.rvt of the
+Declarations (`uut`, `environments`) may appear in any core.rst of the
 chain or in the script, and the last one in load order wins. Imported
-core.rvt files contribute definitions only.
+core.rst files contribute definitions only.
 
-A script may declare its variations once, at the top level::
+A script may declare its variations once::
 
     (variations "mode trim"
       ["nominal"  [:normal default-trim]
        "degraded" [:limp-home 2]])
 
 Each variation is a display name and the values bound to the symbols
-for that run. Values are literals or expressions over core.rvt
-definitions; they are kept as forms here and evaluated later.
+for that run. Values are literals or expressions over definitions; they
+are kept as forms here and evaluated later.
+
+An rvt block marked `:variations: name, ...` only applies to those
+variations: its steps, preconditions and definitions are skipped when
+any other variation runs. So does everything in an rvt-variant
+directive, prose included (see document.py). Names must be declared by the script's
+variations form, and only scripts may scope blocks; declarations
+(import, uut, environments, variations) can't be scoped.
 
 Preconditions state what must hold before a script's steps run::
 
     (Precondition "Demo running" (demo-in-mode? :normal)
-      :heal (start-demo :normal))
+      :heal "Start the demo in normal mode" (start-demo :normal))
 
 They come before the first regular step. The check and the optional
-heal are step forms.
+heal are step forms; the heal may be described by a string after
+:heal.
 """
 
 import hashlib
@@ -37,10 +50,10 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import edn
+from . import document, edn
 
-CORE = "core.rvt"
-DEFINITIONS = {"def", "defn"}
+CORE = "core.rst"
+DEFINITIONS = {"def", "defn", "defblock"}
 DECLARATIONS = {"uut", "environments"}
 # Top-level forms that configure a script rather than run as steps
 DIRECTIVES = {"import", "variations"} | DECLARATIONS
@@ -97,6 +110,8 @@ def parse_variations(path, form, errors):
         if not is_text(name):
             errors.append(f"{path}: variation name {edn.writes(name).strip()} "
                           "must be a string")
+        elif "," in name:
+            errors.append(f"{path}: variation name {name} may not contain a comma")
         elif any(v.name == name for v in variations):
             errors.append(f"{path}: variation {name} is declared twice")
         elif not isinstance(values, list) or len(values) != len(symbols):
@@ -107,15 +122,25 @@ def parse_variations(path, form, errors):
     return variations
 
 
+@dataclass
+class PreconditionParts:
+    name: str
+    check: list
+    heal: list = None
+    heal_name: str = None  # the heal's description, if given
+
+
 def parse_precondition(form):
-    """(name, check, heal) of a Precondition form, or None if malformed"""
-    if len(form) not in (3, 5) or not is_text(form[1]) or not isinstance(form[2], list):
+    """The PreconditionParts of a Precondition form, or None if malformed"""
+    if len(form) not in (3, 5, 6) or not is_text(form[1]) or not isinstance(form[2], list):
         return None
-    if len(form) == 5:
-        if form[3] != edn.Keyword("heal") or not isinstance(form[4], list):
-            return None
-        return form[1], form[2], form[4]
-    return form[1], form[2], None
+    if len(form) == 3:
+        return PreconditionParts(form[1], form[2])
+    heal_name = form[4] if len(form) == 6 else None
+    if (form[3] != edn.Keyword("heal") or not isinstance(form[-1], list)
+            or (len(form) == 6 and not is_text(heal_name))):
+        return None
+    return PreconditionParts(form[1], form[2], form[-1], heal_name)
 
 
 def lint_preconditions(path, forms):
@@ -126,7 +151,7 @@ def lint_preconditions(path, forms):
         if name == PRECONDITION:
             if parse_precondition(form) is None:
                 errors.append(f'{path}: Precondition takes "name" (check) '
-                              "and optionally :heal (form)")
+                              'and optionally :heal "description" (form)')
             if seen_step:
                 label = form[1] if len(form) > 1 else ""
                 errors.append(f"{path}: Precondition {label} "
@@ -137,12 +162,21 @@ def lint_preconditions(path, forms):
 
 
 def requirement_refs(text):
-    """Requirement ids referenced with :req:`ID` in a script's documentation"""
+    """Requirement ids referenced with :req:`ID` in a script's prose"""
+    try:
+        prose = [part.form for part in document.parse(text) if part.prose]
+    except Exception:
+        prose = [text]
     refs = []
-    for form in edn.read_all(text):
-        if is_text(form):
-            refs.extend(ref.strip() for ref in REQUIREMENT_REF.findall(form))
+    for chunk in prose:
+        refs.extend(ref.strip() for ref in REQUIREMENT_REF.findall(chunk))
     return list(dict.fromkeys(refs))
+
+
+def is_script(path, text):
+    """An .rst document with rvt blocks, other than a core.rst"""
+    path = PurePosixPath(path)
+    return path.suffix == ".rst" and path.name != CORE and document.has_rvt(text)
 
 
 @dataclass
@@ -162,9 +196,9 @@ class Closure:
         return hashlib.sha256(json.dumps(ordered).encode()).hexdigest()
 
 
-def read_forms(path, text, errors):
+def read_parts(path, text, errors):
     try:
-        return list(edn.read_all(text))
+        return document.parse(text)
     except Exception as e:
         errors.append(f"{path}: could not be read ({e})")
         return []
@@ -188,16 +222,66 @@ def lint(path, forms):
         if is_core:
             if isinstance(form, list) and name not in DEFINITIONS | DECLARATIONS:
                 errors.append(
-                    f"{path}: core.rvt may only contain documentation, "
-                    f"def, defn, uut and environments, not {edn.writes(form).strip()}"
+                    f"{path}: core.rst may only contain documentation, def, defn, "
+                    f"defblock, uut and environments, not {edn.writes(form).strip()}"
                 )
-        elif name in DEFINITIONS:
-            errors.append(f"{path}: {name} {name_of(form[1])} belongs in a core.rvt")
+    return errors
+
+
+def is_definition(form):
+    return head(form) in DEFINITIONS
+
+
+def lint_definitions(path, parts):
+    """The definitions section comes before any step, and holds only
+    definitions"""
+    errors = []
+    seen_step = False
+    for part in parts:
+        form = part.form
+        if "definitions" in part.options:
+            if not is_definition(form):
+                errors.append(f"{path}: a :definitions: block may only hold "
+                              f"definitions, not {edn.writes(form).strip()}")
+            elif seen_step:
+                errors.append(f"{path}: the definitions section must come before "
+                              "any step or Precondition")
+        elif isinstance(form, list) and head(form) not in DIRECTIVES | DEFINITIONS:
+            seen_step = True
+    return errors
+
+
+def lint_variation_scopes(path, parts, variations):
+    """`:variations:` blocks name declared variations and hold no
+    declarations; core.rst files can't scope blocks at all"""
+    errors = []
+    is_core = PurePosixPath(path).name == CORE
+    declared = {v.name for v in variations}
+    reported = set()
+    for part in parts:
+        if part.variations is None:
+            continue
+        if is_core:
+            message = f"{path}: core.rst blocks can't be limited to variations"
+        elif not declared:
+            message = (f"{path}: a block is limited to variations, "
+                       "but the script declares none")
+        elif unknown := [n for n in part.variations if n not in declared]:
+            message = (f"{path}: no variation named {', '.join(unknown)} "
+                       f"(the script declares {', '.join(sorted(declared))})")
+        elif head(part.form) in DIRECTIVES:
+            message = (f"{path}: {head(part.form)} can't be limited to "
+                       "variations")
+        else:
+            continue
+        if message not in reported:
+            reported.add(message)
+            errors.append(message)
     return errors
 
 
 def ancestors(script):
-    """core.rvt paths from the root down to the script's folder"""
+    """core.rst paths from the root down to the script's folder"""
     folders = list(reversed(PurePosixPath(script).parents))
     return [str(folder / CORE) if str(folder) != "." else CORE for folder in folders]
 
@@ -210,12 +294,13 @@ def resolve(root, script, text=None):
     errors = closure.errors
 
     if PurePosixPath(script).name == CORE:
-        errors.append(f"{script}: core.rvt files are not scripts")
+        errors.append(f"{script}: core.rst files are not scripts")
     if text is None:
         text = (root / script).read_text()
 
     chain = [path for path in ancestors(script) if (root / path).is_file()]
-    script_forms = read_forms(script, text, errors)
+    script_parts = read_parts(script, text, errors)
+    script_forms = [part.form for part in script_parts if not part.prose]
 
     imports = []
     for form in script_forms:
@@ -229,7 +314,7 @@ def resolve(root, script, text=None):
         if not (root / path).resolve().is_relative_to(root):
             errors.append(f"{script}: cannot import {folder}, it is outside the root")
         elif not (root / path).is_file():
-            errors.append(f"{script}: cannot import {folder}, it has no core.rvt")
+            errors.append(f"{script}: cannot import {folder}, it has no core.rst")
         elif path not in chain and path not in imports:
             imports.append(path)
 
@@ -243,15 +328,19 @@ def resolve(root, script, text=None):
         if path == script:
             forms = script_forms
         else:
-            forms = read_forms(path, closure.files[path], errors)
+            parts = read_parts(path, closure.files[path], errors)
+            forms = [part.form for part in parts if not part.prose]
             errors.extend(lint(path, forms))
+            errors.extend(lint_variation_scopes(path, parts, []))
         for form in forms:
             if head(form) == "uut":
                 closure.uuts = [name_of(v) for v in form[1:]]
             elif head(form) == "environments":
                 closure.environments = [name_of(v) for v in form[1:]]
     for path in imports:
-        errors.extend(lint(path, read_forms(path, closure.files[path], errors)))
+        parts = read_parts(path, closure.files[path], errors)
+        errors.extend(lint(path, [part.form for part in parts if not part.prose]))
+        errors.extend(lint_variation_scopes(path, parts, []))
 
     declared = [form for form in script_forms if head(form) == "variations"]
     if len(declared) > 1:
@@ -260,5 +349,7 @@ def resolve(root, script, text=None):
         closure.variations = parse_variations(script, declared[0], errors)
     errors.extend(lint(script, script_forms))
     errors.extend(lint_preconditions(script, script_forms))
+    errors.extend(lint_definitions(script, script_parts))
+    errors.extend(lint_variation_scopes(script, script_parts, closure.variations))
 
     return closure

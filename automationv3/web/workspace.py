@@ -3,18 +3,18 @@
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-import json
 import re
 
-from flask import Blueprint, current_app, render_template, request, abort, make_response
+from flask import Blueprint, current_app, render_template, request, abort
 
-from ..framework.closure import CORE, resolve
+from ..framework import edn
+from ..framework.closure import is_script, resolve
+from ..framework.document import has_rvt
 from ..framework.rst import write_html_parts
-from ..framework.testcase import get_statements
-from ..services.workspace import FileNode, find_worktrees
+from ..framework.statements import get_statements
+from ..services.workspace import FileNode, find_worktrees, is_binary
 from .db import get_db
-from .editor.document import is_binary
-from .editor.editor import add_document, select_document
+from .grouping import group, statement_item
 
 
 def expanded_nodes(conn, workspace_id, root):
@@ -43,29 +43,10 @@ class Workspace:
 
     id: str
     root: Path
-    editor_id: int
 
     @cached_property
     def root_node(self):
         return FileNode(self.root)
-
-
-def get_workspace(conn, id, root):
-    """The workspace `id`, creating it (and its editor) on first use"""
-    row = conn.execute(
-        "SELECT editor_id FROM workspaces WHERE id = ?", (id,)
-    ).fetchone()
-    if row is not None:
-        return Workspace(id, root, row[0])
-
-    with conn:
-        editor_id = conn.execute(
-            "INSERT INTO editors(active_tab) VALUES (NULL)"
-        ).lastrowid
-        conn.execute(
-            "INSERT INTO workspaces(id, editor_id) VALUES (?, ?)", (id, editor_id)
-        )
-    return Workspace(id, root, editor_id)
 
 
 # Views
@@ -81,7 +62,7 @@ def workspace_or_404(id):
     root = worktrees().get(id)
     if root is None:
         abort(404)
-    return get_workspace(get_db(), id, root)
+    return Workspace(id, root)
 
 
 def node_or_404(workspace, path):
@@ -138,47 +119,45 @@ def expand(id):
     return render_tree(ws, node)
 
 
-@bp.route("/<path:id>/open", methods=["POST"])
-def open_document(id):
-    ws = workspace_or_404(id)
-    node = node_or_404(ws, request.args.get("path", ""))
-    if not node.is_file():
-        abort(404)
-
-    conn = get_db()
-    document = add_document(conn, ws.editor_id, node.path)
-    select_document(conn, ws.editor_id, document.id)
-
-    resp = make_response("Success")
-    resp.headers["Hx-Trigger"] = json.dumps(
-        {"tab-action": "open", "editor-content-update": True}
-    )
-    return resp
-
-
 # Read-only script viewer
 
 
-def render_file(path):
-    """The file as HTML parts for display"""
+def render_file(path, variation=None):
+    """The file as grouped entries for display (see grouping.group), for
+    `variation` (a name) if given"""
     if is_binary(path):
         return None
     text = path.read_text()
-    if path.suffix == ".rvt":
-        return [statement.html for statement in get_statements(text)]
-    if path.suffix == ".rst":
-        return write_html_parts([text])
-    return None
+    if path.suffix != ".rst":
+        return None
+    if has_rvt(text):  # a script or core.rst: statements, with results' layout
+        return group([statement_item(s) for s in get_statements(text)], variation)
+    return [("statement", {"html": html}) for html in write_html_parts([text])]
 
 
-def render_view(ws, node, errors=None):
+def variation_values(variation):
+    """symbol -> value form as written, for a Variation (or None)"""
+    if variation is None:
+        return {}
+    return {
+        symbol: edn.writes(form).strip()
+        for symbol, form in zip(variation.symbols, variation.forms)
+    }
+
+
+def render_view(ws, node, errors=None, variation=None):
+    """The script viewer. `variation` (a name the script declares) narrows
+    the script to what that variation runs; None shows every variation."""
     relpath = str(node.relative_path)
     closure = None
-    if node.path.suffix == ".rvt" and node.path.name != CORE:
+    if not is_binary(node.path) and is_script(relpath, node.path.read_text()):
         closure = resolve(ws.root, relpath)
+    names = [v.name for v in closure.variations] if closure else []
+    selected = next((v for v in closure.variations if v.name == variation), None) \
+        if closure else None
     text = None
     try:
-        parts = render_file(node.path)
+        parts = render_file(node.path, selected.name if selected else None)
     except Exception as e:  # unreadable script: show it raw
         parts, errors = None, (errors or []) + [f"Could not render: {e}"]
     if parts is None and not is_binary(node.path):
@@ -190,6 +169,11 @@ def render_view(ws, node, errors=None):
         parts=parts,
         text=text,
         closure=closure,
+        variation=selected,
+        variation_values=variation_values(selected),
+        variation_names=names,
+        variation_rows=[(v.name, list(variation_values(v).values()))
+                        for v in (closure.variations if closure else [])],
         errors=(errors or []) + (closure.errors if closure else []),
     )
 
@@ -200,4 +184,4 @@ def view(id):
     node = node_or_404(ws, request.args.get("path", ""))
     if not node.is_file():
         abort(404)
-    return render_view(ws, node)
+    return render_view(ws, node, variation=request.args.get("variation"))
