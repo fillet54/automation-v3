@@ -288,6 +288,20 @@ class TestPreconditions(unittest.TestCase):
         self.assertTrue(state.on)
         self.assertTrue(ends[0]["stdout"].startswith("healed"))
 
+    def test_phases_are_reported(self):
+        recorder = Recorder()
+        execute_closure({"core.rst": self.CORE, "s.rst": rvt(
+            '(Precondition "on" (on?) :heal (turn-on)) (Wait 1)')},
+            ["core.rst", "s.rst"], recorder, bindings={"h": State()})
+        phases = [(kind, kw["phase"], kw["action"], kw.get("passed"))
+                  for kind, kw in recorder.events if kind.startswith("phase")]
+        self.assertEqual(phases, [
+            ("phase_start", 1, "check", None), ("phase_end", 1, "check", False),
+            ("phase_start", 2, "heal", None), ("phase_end", 2, "heal", True),
+            ("phase_start", 3, "check", None), ("phase_end", 3, "check", True)])
+        steps = [kind for kind, _ in recorder.events if kind.startswith("step")]
+        self.assertEqual(steps, ["step_start", "step_end"] * 2)  # as before
+
     def test_unhealable_precondition_releases_or_blocks(self):
         script = '(Precondition "on" (on?)) (Wait 1)'
         self.assertEqual(self.run_script(script, "probe", State())[0], "released")
@@ -495,6 +509,10 @@ class TestWorkerAgainstServer(unittest.TestCase):
                 rvt("(Verify level > 0)", title="Level is positive"),
                 ".. rvt-variant::\n   :variations: high\n\n   High only: the level is high.\n\n"
                 + textwrap.indent(rvt("(Verify level = 50)", title="Level is high"), "   ")),
+            "BRA/pre.rst": rvt('(Precondition "Low" (under-limit? 1)) (Wait 0)'),
+            "BRA/snap.rst": rvt('(StartDemo {:mode :normal}) (SnapshotDemo "state") '
+                                '(SnapshotDemo "state")'),
+            "BRA/unmet.rst": rvt('(Precondition "High" (under-limit? 50)) (Wait 0)'),
             "plain/core.rst": "(environments) (uut)",
             "plain/fail.rst": FAILING,
             "plain/pass.rst": PASSING,
@@ -656,6 +674,89 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.assertEqual(report_page.status_code, 200)
         self.assertIn(b"pending", report_page.data)
 
+    def drift(self, worker, platform="something else"):
+        """Make `worker`'s sim report a different fingerprint from now on"""
+        sim = worker.host.environments["sim"]
+        original = type(sim).fingerprint
+        sim.fingerprint = lambda: {**original(sim), "platform": platform}
+        worker.check_in()
+
+    def test_identity_is_recorded_and_an_identical_rerun_matches_it(self):
+        ids = self.queue("BRA/tc.rst")
+        self.worker.work_once()
+        run = store.load_run(self.root, ids["report_id"], ids["run_id"])
+        self.assertEqual(run["fingerprint"]["environment"], "sim")
+        self.assertIn("version", run["fingerprint"]["framework"])
+        self.assertEqual(run["fingerprint_hash"], models.fingerprint_hash(run["fingerprint"]))
+        self.assertEqual(len(run["identity"]), 64)
+
+        # A worker whose sim differs can't take the pinned rerun
+        other = Worker(ServerClient("http://server", "http://w2",
+                                    session=FlaskSession(self.http, "http://server")),
+                       Host.from_config({"environments": {"sim": {"workdir": str(self.simdir)}}}))
+        other.check_in(started=True)
+        self.drift(other)
+        self.http.post(f"/reports/{ids['report_id']}/runs/{ids['run_id']}/rerun")
+        self.assertIsNone(other.work_once())
+
+        self.assertEqual(self.worker.work_once(), "pass")
+        first, again = store.list_runs(self.root, ids["report_id"])
+        self.assertEqual(again["rerun_of"], first["id"])
+        self.assertEqual(again["identity"], first["identity"])
+        self.assertNotIn("non_identical", again)
+
+    def test_a_drifted_environment_refuses_the_rerun_unless_forced(self):
+        ids = self.queue("BRA/tc.rst")
+        self.worker.work_once()
+        self.drift(self.worker)
+        url = f"/reports/{ids['report_id']}/runs/{ids['run_id']}/rerun"
+
+        page = self.http.post(url)
+        self.assertEqual(page.status_code, 409)
+        text = page.get_data(True)
+        self.assertIn("can&#39;t be repeated exactly", text)
+        self.assertIn("http://w1", text)
+        self.assertIn('<td class="ui-mono">platform</td>', text)
+        self.assertIn("something else", text)
+        self.assertEqual(len(store.list_runs(self.root, ids["report_id"])), 1)
+
+        self.assertEqual(self.http.post(url, data={"force": "1"}).status_code, 302)
+        self.assertEqual(self.worker.work_once(), "pass")
+        first, forced = store.list_runs(self.root, ids["report_id"])
+        self.assertTrue(forced["non_identical"])
+        self.assertNotEqual(forced["identity"], first["identity"])
+        page = self.http.get(f"/reports/{ids['report_id']}/runs/{forced['id']}")
+        self.assertIn("Not identical", page.get_data(True))
+
+    def test_blocks_attach_files_to_their_run(self):
+        ids = self.queue("BRA/snap.rst")
+        self.assertEqual(self.worker.work_once(), "pass")
+        self.assertEqual(store.list_files(self.root, ids["report_id"], ids["run_id"]),
+                         ["state-2.json", "state.json"])  # a taken name is numbered
+
+        base = f"/reports/{ids['report_id']}/runs/{ids['run_id']}"
+        page = self.http.get(base).get_data(True)
+        self.assertIn(f'href="{base}/files/state.json"', page)
+        self.assertEqual(page.count('class="ui-attachments"'), 2)  # one per step
+        snapshot = self.http.get(f"{base}/files/state.json")
+        self.assertEqual(snapshot.status_code, 200)
+        self.assertIn('"mode": ":normal"', snapshot.get_data(True))
+        self.assertEqual(self.http.get(f"{base}/files/../run.json").status_code, 404)
+
+    def test_only_the_worker_holding_a_job_attaches_to_it(self):
+        ids = self.queue("plain/pass.rst")
+        other = ServerClient("http://server", "http://w2",
+                             session=FlaskSession(self.http, "http://server"))
+        with self.assertRaises(AssertionError):  # the test session's HTTP error
+            other.attach(ids["run_id"], "x.txt", b"x")
+        self.assertEqual(store.list_files(self.root, ids["report_id"], ids["run_id"]), [])
+
+    def test_fingerprint_diff(self):
+        self.assertEqual(
+            models.fingerprint_diff({"a": 1, "f": {"git": "x", "dev": False}},
+                                    {"a": 1, "f": {"git": "y"}, "b": 2}),
+            [("b", None, 2), ("f.dev", False, None), ("f.git", "x", "y")])
+
     def test_queue_and_reports_pages(self):
         self.queue("plain/pass.rst")
         self.assertEqual(self.http.get("/runner/").status_code, 200)
@@ -665,8 +766,11 @@ class TestWorkerAgainstServer(unittest.TestCase):
         page = self.http.get(f"/workspace/{self.branch}/view?path=BRA/modes.rst")
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"under-limit?", page.data)
-        self.assertIn(b"/runner/new?workspace=", page.data)
-        self.assertIn(b"2 variations of mode, level", page.data)
+        self.assertIn(b'action="/runner/new"', page.data)
+        self.assertIn(b'name="script" value="BRA/modes.rst"', page.data)
+        details = page.data.split(b"ui-script-details")[1].split(b"</details>")[0]
+        self.assertIn(b"<td>low</td>", details)  # every variation, as All is shown
+        self.assertIn(b"<td>high</td>", details)
 
         page = self.http.get(f"/workspace/{self.branch}/view?path=plain/lint.rst")
         self.assertIn(b"must come before the first step", page.data)
@@ -740,7 +844,9 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.assertNotIn("Level is high", page)
         page = self.http.get(view + "&variation=high").get_data(True)
         self.assertNotIn("Skipped for", page)
-        self.assertIn("level</span> = 50", page)
+        details = page.split("ui-script-details")[1].split("</details>")[0]
+        self.assertIn('<tr class="ui-row--selected"><td>high</td>', details)
+        self.assertNotIn("<td>low</td>", details)  # only the selected one
         self.assertIn('ui-titled__title">Level is positive<', page)
 
         report_id = self.queue_requirements(
@@ -753,7 +859,166 @@ class TestWorkerAgainstServer(unittest.TestCase):
             steps = page.get_data(True).count('class="ui-step ')
             self.assertEqual(steps, {"low": 1, "high": 2}[run["variation"]["name"]])
             summary = page.get_data(True).split('ui-titled__title">Level is positive<')[1]
-            self.assertIn("ui-outcome--pass", summary.split("</summary>")[0])
+            summary = summary.split("</summary>")[0]
+            self.assertIn("ui-outcome--pass", summary)
+            self.assertRegex(summary, r'class="ui-duration"[^>]*>\d+ ms<')
+            self.assertRegex(page.get_data(True),
+                             r'ui-step__state"><span class="ui-duration"[^>]*>\d+ ms<')
+
+    def test_preconditions_show_like_titled_blocks(self):
+        for script, outcome, states in [("BRA/pre.rst", "pass", ["true"]),
+                                        ("BRA/unmet.rst", "blocked", ["false"])]:
+            ids = self.queue(script)
+            self.assertEqual(self.worker.work_once(), outcome)
+            page = self.http.get(
+                f"/reports/{ids['report_id']}/runs/{ids['run_id']}").get_data(True)
+            block = page.split('<details class="ui-titled ui-precondition"')[1]
+            self.assertEqual(block.startswith(" open>"), outcome != "pass", script)
+            summary, body = block.split("</details>")[0].split("</summary>", 1)
+            self.assertIn("ui-duration", summary)
+            self.assertNotIn("<pre", summary)  # output stays inside
+            phases = [s.split('"')[0] for s in body.split('class="ui-step ui-step--')[1:]]
+            self.assertEqual(phases, states, script)
+
+    def new_report(self, name="Build 7", version="1.0.0"):
+        response = self.http.post("/reports/new", data={
+            "name": name, "workspace": self.branch, "version-demo": version})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        return response.headers["Location"].rstrip("/").split("/")[-1]
+
+    def add(self, report_id, **form):
+        response = self.http.post("/runner/queue", data={
+            "report": report_id, "configured": "1", "environment": "sim", **form})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        self.assertTrue(response.headers["Location"].endswith(report_id))
+
+    def test_a_report_grows_by_requirements_and_single_tests(self):
+        report_id = self.new_report()
+        report = store.load_report(self.root, report_id)
+        self.assertEqual((report["name"], report["workspace"]), ("Build 7", self.branch))
+        self.assertEqual(report["uut_versions"]["demo"]["id"], "1.0.0")
+        self.assertIn("Nothing added yet", self.http.get(f"/reports/{report_id}").get_data(True))
+
+        # A requirement adds every linked test and is tracked
+        self.add(report_id, requirement="R1",
+                 variation=["BRA/modes.rst::low", "BRA/modes.rst::high"])
+        # A single test is added on its own: its requirement R2 isn't tracked
+        self.add(report_id, script="BRA/tc.rst")
+        report = store.load_report(self.root, report_id)
+        self.assertEqual(list(report["requirements"]), ["R1"])
+        self.assertEqual([a["requirements"] for a in report["additions"]], [["R1"], []])
+        self.assertEqual(sorted(s["script"] for s in report["scripts"]),
+                         ["BRA/modes.rst", "BRA/tc.rst"])
+        runs = store.list_runs(self.root, report_id)
+        self.assertEqual(len(runs), 3)
+        self.assertEqual({r["uut_versions"]["demo"]["id"] for r in runs}, {"1.0.0"})
+
+        self.worker.work_until_idle()
+        rows = rollup.combinations(report, store.list_runs(self.root, report_id),
+                                   lambda run: "pending")
+        (r1,) = rollup.requirement_rollup(report, rows)
+        self.assertEqual((r1["id"], r1["passed"], r1["total"]), ("R1", 1, 2))
+
+        page = self.http.get(f"/reports/{report_id}").get_data(True)
+        self.assertIn("Build 7", page)
+        self.assertIn("Additions", page)
+        self.assertIn(f"report={report_id}", page)  # the Add actions
+
+    def test_adding_leaves_out_what_already_passed(self):
+        report_id = self.new_report()
+        self.add(report_id, script="BRA/tc.rst")
+        self.assertEqual(self.worker.work_once(), "pass")
+
+        dialog = self.http.get("/runner/new", query_string={
+            "report": report_id, "script": "BRA/tc.rst"}).get_data(True)
+        self.assertIn("Run again what already passed", dialog)
+        self.assertIn("Add 0 runs to the report", dialog)
+        response = self.http.post("/runner/queue", data={
+            "report": report_id, "configured": "1", "environment": "sim",
+            "script": "BRA/tc.rst"})
+        self.assertIn("Nothing to run", response.get_data(True))
+
+        self.add(report_id, script="BRA/tc.rst", rerun="BRA/tc.rst")
+        self.assertEqual(len(store.list_runs(self.root, report_id)), 2)
+
+    def test_an_addition_can_override_the_reports_uut_version(self):
+        report_id = self.new_report(version="1.0.0")
+        dialog = self.http.get("/runner/new", query_string={
+            "report": report_id, "script": "BRA/tc.rst"}).get_data(True)
+        self.assertRegex(dialog, r'<option value="1.0.0" selected')
+
+        self.add(report_id, script="BRA/tc.rst", **{"version-demo": "1.1.0"})
+        (run,) = store.list_runs(self.root, report_id)
+        self.assertEqual(run["uut_versions"]["demo"]["id"], "1.1.0")
+        page = self.http.get(f"/reports/{report_id}").get_data(True)
+        self.assertIn("also demo 1.1.0 in 1 run", page)
+        self.assertIn("override", page)
+
+    def test_add_to_report_from_requirements_and_viewer(self):
+        report_id = self.new_report()
+        page = self.http.get("/requirements/", query_string={
+            "workspace": self.branch, "report": report_id}).get_data(True)
+        self.assertRegex(page, rf'<option value="{report_id}" selected')
+        view = self.http.get(f"/workspace/{self.branch}/view", query_string={
+            "path": "BRA/tc.rst", "report": report_id}).get_data(True)
+        self.assertRegex(view, rf'<option value="{report_id}" selected')
+        workspace = self.http.get(f"/workspace/{self.branch}",
+                                  query_string={"report": report_id}).get_data(True)
+        self.assertIn('id="target-report"', workspace)
+
+    def scratch(self, *scripts, **form):
+        response = self.http.post("/scratch/run", data={
+            "workspace": self.branch, "script": list(scripts), "environment": "sim",
+            **form})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+
+    def test_scratch_runs_stay_out_of_reports(self):
+        self.scratch("BRA/modes.rst", "plain/pass.rst")
+        runs = models.scratch_runs(self.root)
+        self.assertEqual(sorted((r["script"], (r["variation"] or {}).get("name"))
+                                for r in runs),
+                         [("BRA/modes.rst", "high"), ("BRA/modes.rst", "low"),
+                          ("plain/pass.rst", None)])
+        self.assertEqual(store.list_reports(self.root), [])
+        self.assertEqual(self.http.get("/reports/").status_code, 200)
+        self.assertEqual(self.http.get("/reports/scratch").status_code, 302)
+
+        self.assertEqual(sorted(self.worker.work_until_idle()), ["fail", "pass", "pass"])
+        page = self.http.get("/scratch/").get_data(True)
+        self.assertIn("BRA/modes.rst", page)
+        self.assertIn("Clear finished runs", page)
+        run = self.http.get(f"/reports/scratch/runs/{runs[0]['id']}").get_data(True)
+        self.assertIn('href="/scratch/"', run)  # breadcrumbs back to scratch
+        self.assertIn("Run again", run)
+        self.assertIn("Queue in a report", run)
+        self.assertNotIn("/rerun", run)
+
+    def test_run_again_uses_the_script_as_it_is_now(self):
+        self.scratch("plain/pass.rst")
+        (first,) = models.scratch_runs(self.root)
+        self.assertEqual(self.worker.work_once(), "pass")
+
+        script = find_worktrees(self.gitdir)[self.branch] / "plain/pass.rst"
+        script.write_text(FAILING)  # an uncommitted edit
+        response = self.http.post(f"/scratch/runs/{first['id']}/again")
+        self.assertEqual(response.status_code, 302)
+        again, _ = models.scratch_runs(self.root)
+        self.assertNotEqual(again["closure_hash"], first["closure_hash"])
+        self.assertEqual(self.worker.work_once(), "fail")
+
+    def test_clearing_scratch_keeps_queued_runs(self):
+        self.scratch("plain/pass.rst")
+        self.worker.work_once()
+        self.scratch("plain/fail.rst")
+        self.http.post("/scratch/clear", data={"workspace": self.branch})
+        (left,) = models.scratch_runs(self.root)
+        self.assertEqual((left["script"], left["outcome"]), ("plain/fail.rst", None))
+
+    def test_scratch_reports_what_cant_run(self):
+        response = self.http.post("/scratch/run", data={
+            "workspace": self.branch, "script": "plain/lint.rst"})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("must come before the first step", response.get_data(True))
 
     def test_unqueued_variations_leave_requirement_partial(self):
         report_id = self.queue_requirements(

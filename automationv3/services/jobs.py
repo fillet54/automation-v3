@@ -26,11 +26,12 @@ class Job:
     worker_url: str
     queued_at: datetime
     claimed_at: datetime
+    fingerprint_hash: str = None  # a CM rerun's: only matching workers run it
 
 
 def _job(row):
     (id, report_id, script, environment, variation, uut_versions,
-     status, worker_url, queued_at, claimed_at) = row
+     status, worker_url, queued_at, claimed_at, fingerprint_hash) = row
     return Job(
         id,
         report_id,
@@ -42,12 +43,13 @@ def _job(row):
         worker_url,
         datetime.fromisoformat(queued_at),
         datetime.fromisoformat(claimed_at) if claimed_at else None,
+        fingerprint_hash,
     )
 
 
 JOB_COLUMNS = (
     "id, report_id, script, environment, variation, uut_versions, "
-    "status, worker_url, queued_at, claimed_at"
+    "status, worker_url, queued_at, claimed_at, fingerprint_hash"
 )
 
 
@@ -60,10 +62,13 @@ class QueueError(Exception):
 
 
 def enqueue(conn, root, report_id, script, files, load_order,
-            environment=None, uut_versions=None, imports=(), variation=None):
+            environment=None, uut_versions=None, imports=(), variation=None,
+            fingerprint_hash=None, **run_fields):
     """Create a run folder in the report and queue it as a job.
 
     `variation` is None or {"name", "values"} (values as edn text).
+    `fingerprint_hash` pins the job to workers whose environment has that
+    fingerprint; `run_fields` are recorded in run.json as they are.
     """
     uut_versions = uut_versions or {}
     run_id = store.create_run(root, report_id, script, files)
@@ -77,13 +82,14 @@ def enqueue(conn, root, report_id, script, files, load_order,
         environment=environment,
         variation=variation,
         uut_versions=uut_versions,
+        **run_fields,
     )
     with conn:
         conn.execute(
             """
             INSERT INTO jobs(id, report_id, script, environment, variation,
-                             uut_versions)
-            VALUES (?, ?, ?, ?, ?, ?)
+                             uut_versions, fingerprint_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 run_id,
@@ -92,6 +98,7 @@ def enqueue(conn, root, report_id, script, files, load_order,
                 environment,
                 variation["name"] if variation else None,
                 json.dumps(uut_versions),
+                fingerprint_hash,
             ),
         )
     return run_id
@@ -101,19 +108,48 @@ def closure_hash(files, load_order):
     return Closure(load_order[-1], files, load_order).hash
 
 
-def queue_plan(conn, root, plan):
-    """Queue every run of `plan` under one new report.
+def create_report(root, workspace, name="", uut_versions=None):
+    """An empty report for one workspace. Its UUT versions (name ->
+    {id, digest}) are the default for every addition."""
+    return store.create_report(root, name=name, workspace=workspace,
+                               uut_versions=uut_versions or {}, requirements={},
+                               scripts=[], additions=[])
 
-    Returns (report_id, run_ids). Raises QueueError if the plan has
-    errors or nothing to run.
-    """
-    runs = plan.runs()
-    if plan.errors or not runs:
+
+def check_runnable(plan):
+    """Raise QueueError if the plan has errors or nothing to run"""
+    if plan.errors or not plan.runs():
         errors = list(plan.errors) or ["Nothing to run"]
         errors += [f"{s.script}: {s.skipped}" for s in plan.scripts if s.skipped]
         raise QueueError(errors)
 
-    report_id = store.create_report(root, **plan.summary())
+
+def add_plan(conn, root, report_id, plan, requirements=None):
+    """Queue every run of `plan` in an existing report. `requirements`
+    (id -> linked scripts) join the report's tracked requirements.
+
+    Returns the run ids. Raises QueueError if nothing can run.
+    """
+    check_runnable(plan)
+    runs = plan.runs()
+    report = store.load_report(root, report_id)
+    summary = plan.summary()
+    store.update_report(
+        root,
+        report_id,
+        requirements={**report.get("requirements", {}), **(requirements or {})},
+        scripts=merge_scripts(report.get("scripts", []), summary["scripts"]),
+        additions=[*report.get("additions", []), {
+            "added": store.now_iso(),
+            "requirements": sorted(requirements or {}),
+            "scripts": [s.script for s in plan.scripts],
+            "environments": plan.environments,
+            "uut_versions": plan.uut_versions,
+            "filter": plan.filter,
+            "runs": len(runs),
+        }],
+    )
+
     run_ids = []
     for script_plan, environment, variation in runs:
         closure = script_plan.closure
@@ -132,7 +168,59 @@ def queue_plan(conn, root, plan):
             closure.imports,
             variation,
         ))
-    return report_id, run_ids
+    return run_ids
+
+
+def merge_scripts(entries, added):
+    """A report's script entries with an addition's merged in: a script
+    added again keeps every combination it was expected to cover"""
+    merged = {entry["script"]: entry for entry in entries if isinstance(entry, dict)}
+    for entry in added:
+        before = merged.get(entry["script"], {})
+        expected = list(before.get("expected", []))
+        expected += [combo for combo in entry["expected"] if combo not in expected]
+        requirements = sorted({*before.get("requirements", []), *entry["requirements"]})
+        merged[entry["script"]] = {**entry, "expected": expected,
+                                   "requirements": requirements}
+    return list(merged.values())
+
+
+def queue_plan(conn, root, plan, name=None):
+    """Queue every run of `plan` under one new report, tracking the
+    requirements it covers: the one-step path from a selection.
+
+    Returns (report_id, run_ids). Raises QueueError if the plan has
+    errors or nothing to run.
+    """
+    check_runnable(plan)
+    report_id = create_report(root, plan.workspace, name or default_name(plan),
+                              plan.uut_versions)
+    return report_id, add_plan(conn, root, report_id, plan, plan.requirements)
+
+
+def default_name(plan):
+    """What a report queued in one step covers, e.g. "R1, R2 and 3 more" """
+    names = list(plan.requirements) or [s.script.split("/")[-1] for s in plan.scripts]
+    if len(names) > 3:
+        return f"{', '.join(names[:2])} and {len(names) - 2} more"
+    return ", ".join(names)
+
+
+def reports_for(root, workspace):
+    """Reports of `workspace` a selection can be added to, newest first"""
+    if not root or not workspace:
+        return []
+    return [r for r in store.list_reports(root) if r.get("workspace") == workspace]
+
+
+def passed_combinations(root, report_id):
+    """(script, environment, variation) whose latest run in the report
+    passed"""
+    latest = {}
+    for run in store.list_runs(root, report_id):  # oldest first
+        variation = (run.get("variation") or {}).get("name")
+        latest[(run["script"], run.get("environment"), variation)] = run
+    return {key for key, run in latest.items() if run.get("outcome") == "pass"}
 
 
 def queue_script(conn, root, workspace_root, script, text=None,
@@ -162,14 +250,92 @@ def queue_script(conn, root, workspace_root, script, text=None,
     return report_id, run_ids[0]
 
 
-def rerun(conn, root, report_id, run_id):
-    """Queue an identical run (same closure, environment, variation, versions)"""
+class Drift(Exception):
+    """No live worker offers the run's environment with its fingerprint.
+
+    `diffs` maps each live worker offering the environment to how its
+    fingerprint differs: [(key, then, now)].
+    """
+
+    def __init__(self, environment, diffs):
+        super().__init__(f"No live worker offers {environment} as it was")
+        self.environment = environment
+        self.diffs = diffs
+
+
+def rerun(conn, root, report_id, run_id, force=False):
+    """Queue the run again, exactly: the same closure, environment,
+    variation and UUT versions, as a new run in the same report.
+
+    A run that recorded its environment's fingerprint is rerun only on
+    a worker whose environment still has it; if no live worker does,
+    Drift is raised. `force` queues it anyway, marked non_identical.
+    """
     run = store.load_run(root, report_id, run_id)
     files = store.read_closure(root, report_id, run_id)
+    pin, extra = None, {"rerun_of": run_id}
+    if run.get("fingerprint") is not None:
+        live = live_fingerprints(conn, run.get("environment"))
+        if run["fingerprint_hash"] in {fingerprint_hash(fp) for fp in live.values()}:
+            pin = run["fingerprint_hash"]
+        elif force:
+            extra["non_identical"] = True
+        else:
+            raise Drift(run.get("environment"), {
+                url: fingerprint_diff(run["fingerprint"], fingerprint)
+                for url, fingerprint in live.items()
+            })
     return enqueue(conn, root, report_id, run["script"], files,
                    run.get("load_order", [run["script"]]),
                    run.get("environment"), run.get("uut_versions"),
-                   run.get("imports", []), run.get("variation"))
+                   run.get("imports", []), run.get("variation"),
+                   fingerprint_hash=pin, **extra)
+
+
+def live_fingerprints(conn, environment):
+    """worker url -> current fingerprint, for live workers offering
+    `environment`"""
+    since = datetime.utcnow() - MISSING_AFTER
+    return {
+        worker.url: worker.environments[environment]
+        for worker in find_workers(conn, since=since)
+        if environment in worker.environments
+    }
+
+
+def fingerprint_diff(then, now):
+    """[(key, value then, value now)] for every key that differs; nested
+    keys are dotted (framework.git)"""
+    then, now = flatten(then), flatten(now)
+    return [(key, then.get(key), now.get(key))
+            for key in sorted(then.keys() | now.keys())
+            if then.get(key) != now.get(key)]
+
+
+def flatten(value, prefix=""):
+    """A nested dict as {dotted key: value}"""
+    if not isinstance(value, dict):
+        return {prefix: value}
+    flat = {}
+    for key, item in value.items():
+        nested = isinstance(item, dict)
+        flat.update(flatten(item, f"{prefix}{key}." if nested else f"{prefix}{key}"))
+    return flat
+
+
+def identity_hash(run):
+    """What makes two runs the same test: the closure, the variation's
+    values, the UUT versions and digests and the environment's fingerprint"""
+    variation = run.get("variation") or {}
+    identity = {
+        "closure": run.get("closure_hash"),
+        "variation": variation.get("values"),
+        "uut_versions": {name: {"id": v["id"], "digest": v["digest"]}
+                         for name, v in (run.get("uut_versions") or {}).items()},
+        "fingerprint": run.get("fingerprint_hash"),
+    }
+    canonical = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
 
 
 def get_job(conn, id):
@@ -187,6 +353,8 @@ def jobs_for_worker(conn, worker_url):
         for job in find_jobs(conn, "pending")
         if (job.environment is None or job.environment in worker.environments)
         and set(job.uut_versions) <= set(worker.uut_types)
+        and (job.fingerprint_hash is None or job.fingerprint_hash
+             == fingerprint_hash(worker.environments[job.environment]))
     ]
 
 
@@ -477,6 +645,12 @@ def record_events(conn, root, id, worker_url, events):
     store.append_events(root, job.report_id, job.id, events)
 
 
+def attach_file(conn, root, id, worker_url, name, data):
+    """Store a file with the job's run. Returns the name it was stored as."""
+    job = held_job(conn, id, worker_url)
+    return store.save_file(root, job.report_id, job.id, name, data)
+
+
 def complete_job(conn, root, id, worker_url, outcome, installed=None,
                  fingerprint=None, mode=None):
     """Record the outcome, and what the worker actually ran against"""
@@ -484,5 +658,66 @@ def complete_job(conn, root, id, worker_url, outcome, installed=None,
         raise ValueError(f"outcome must be one of {OUTCOMES}")
     job = held_job(conn, id, worker_url)
     details = {"installed": installed, "fingerprint": fingerprint, "mode": mode}
+    if fingerprint is not None:
+        details["fingerprint_hash"] = fingerprint_hash(fingerprint)
+    run = store.load_run(root, job.report_id, job.id)
+    details["identity"] = identity_hash({**run, **details})
     finish(conn, root, job, outcome,
            **{key: value for key, value in details.items() if value is not None})
+
+
+# The scratch space: runs of scripts under development. They live in the
+# reserved `scratch` folder of the reports root, which has no
+# report.json, so they never appear in a report or a rollup. They run
+# the workspace's files as they are on disk, uncommitted changes
+# included, and can be cleared.
+
+SCRATCH = "scratch"
+
+
+def queue_scratch(conn, root, plan):
+    """Queue every run of `plan` in the scratch space. Returns the run ids."""
+    check_runnable(plan)
+    run_ids = []
+    for script_plan, environment, variation in plan.runs():
+        closure = script_plan.closure
+        if variation is not None:
+            choice = next(v for v in script_plan.variations if v.name == variation)
+            variation = {"name": choice.name, "values": choice.values}
+        run_ids.append(enqueue(
+            conn, root, SCRATCH, closure.script, closure.files, closure.load_order,
+            environment, {name: plan.uut_versions[name] for name in closure.uuts},
+            closure.imports, variation, workspace=plan.workspace,
+        ))
+    return run_ids
+
+
+def scratch_runs(root):
+    """Scratch runs, newest first"""
+    return list(reversed(store.list_runs(root, SCRATCH)))
+
+
+def run_again(conn, root, workspace_root, run_id):
+    """Queue a scratch run again with the script as it is now: the same
+    script, environment, variation and UUT versions. Returns the run id."""
+    run = store.load_run(root, SCRATCH, run_id)
+    variation = (run.get("variation") or {}).get("name")
+    plan = build_plan(
+        run.get("workspace", ""),
+        workspace_root,
+        [run["script"]],
+        environments=[run["environment"]] if run.get("environment") else None,
+        versions={uut: v["id"] for uut, v in (run.get("uut_versions") or {}).items()},
+        variations={f"{run['script']}::{variation}"} if variation else None,
+    )
+    (run_id,) = queue_scratch(conn, root, plan)
+    return run_id
+
+
+def clear_scratch(root):
+    """Delete the finished scratch runs; queued and running ones stay.
+    Returns how many were deleted."""
+    finished = [run for run in store.list_runs(root, SCRATCH) if run.get("outcome")]
+    for run in finished:
+        store.delete_run(root, SCRATCH, run["id"])
+    return len(finished)

@@ -6,15 +6,20 @@ from flask import (
     current_app,
     redirect,
     render_template,
+    send_file,
     request,
     url_for,
 )
 
-from ..framework.closure import DIRECTIVES, PRECONDITION, head
+from dataclasses import asdict
+
+from ..framework.language import DIRECTIVES, head
 from ..framework.statements import get_statements
+from ..framework.uut import uut_types
 from ..services import jobs as models
 from ..services.reports import rollup, store
 from ..services.requirements import models as requirement_models
+from ..services.workspace import find_worktrees
 from .db import get_db
 from .grouping import group, statement_item
 
@@ -43,6 +48,11 @@ def statement_rows(run, finished):
     started = {e["index"] for e in events if e["kind"] == "step_start"}
     ended = {e["index"]: e for e in events if e["kind"] == "step_end"}
     calls = call_trees(events)
+    phases = precondition_phases(events, calls)
+    attachments = {}
+    for event in events:
+        if event["kind"] == "attachment":
+            attachments.setdefault(event.get("index"), []).append(event)
     variation = (run.get("variation") or {}).get("name")
 
     rows = []
@@ -53,8 +63,9 @@ def statement_rows(run, finished):
         row = statement_item(
             statement,
             step=isinstance(form, list) and head(form) not in DIRECTIVES,
-            precondition=head(form) == PRECONDITION,
             calls=calls.get(index, []),
+            phases=phases.get(index, []),
+            attachments=attachments.get(index, []),
         )
         if statement.definition:
             # Definitions aren't steps; only a failed one has a result
@@ -71,6 +82,56 @@ def statement_rows(run, finished):
 
     errors = [e for e in events if e["kind"] == "error"]
     return group(rows, variation), errors
+
+
+@reports.app_template_filter()
+def flatten(fingerprint):
+    """A fingerprint's (dotted key, value) pairs, sorted"""
+    return sorted(models.flatten(fingerprint).items())
+
+
+@reports.app_template_filter()
+def duration(seconds):
+    """A step's duration to the millisecond: 7 ms, 1.234 s, 2:05.012"""
+    if seconds is None:
+        return ""
+    ms = round(seconds * 1000)
+    if ms < 1000:
+        return f"{ms} ms"
+    if ms < 60_000:
+        return f"{ms / 1000:.3f} s"
+    minutes, ms = divmod(ms, 60_000)
+    return f"{minutes}:{ms / 1000:06.3f}"
+
+
+def precondition_phases(events, calls):
+    """statement index -> the phases its precondition ran (check, heal,
+    check again), in order: each has its action, state, result and the
+    block calls made in it"""
+    phases = {}
+    for event in events:
+        if event["kind"] in ("phase_start", "phase_end"):
+            phase = phases.setdefault((event["index"], event["phase"]), {})
+            phase.update({k: v for k, v in event.items()
+                          if k not in ("kind", "seq", "ts")})
+            if event["kind"] == "phase_end":
+                phase["result"] = event
+    by_index = {}
+    for (index, number), phase in sorted(phases.items()):
+        phase["state"] = phase_state(phase)
+        phase["calls"] = [c for c in calls.get(index, []) if c.get("phase") == number]
+        by_index.setdefault(index, []).append(phase)
+    return by_index
+
+
+def phase_state(phase):
+    """A check is true or false (false is expected before a heal); a heal
+    passes or fails"""
+    if "result" not in phase:
+        return "running"
+    if phase["action"] == "check":
+        return "true" if phase["passed"] else "false"
+    return "pass" if phase["passed"] else "fail"
 
 
 def call_state(call):
@@ -115,8 +176,56 @@ def index():
     return render_template("reports/reports.html", reports=all_reports)
 
 
+def uut_choices():
+    """UUT name -> version ids, newest first, for every UUT plugin"""
+    return {name: [v.id for v in reversed(cls().list_versions())]
+            for name, cls in sorted(uut_types().items())}
+
+
+@reports.route("/new", methods=["GET", "POST"])
+def new():
+    """Create an empty report for one build: a name, a workspace and one
+    version per UUT type"""
+    workspaces = sorted(find_worktrees(current_app.config["WORKSPACE_PATH"]))
+    choices = uut_choices()
+    errors = []
+    if request.method == "POST":
+        form = request.form
+        name = form.get("name", "").strip()
+        workspace = form.get("workspace")
+        versions = {}
+        for uut, cls in uut_types().items():
+            version = cls().find_version(form.get(f"version-{uut}", ""))
+            if version is not None:
+                versions[uut] = asdict(version)
+        if not name:
+            errors.append("A report needs a name")
+        if workspace not in workspaces:
+            errors.append("Pick a workspace")
+        if not errors:
+            report_id = models.create_report(root(), workspace, name, versions)
+            return redirect(url_for("reports.report", report_id=report_id))
+    return render_template("reports/new.html", workspaces=workspaces, choices=choices,
+                           form=request.form, errors=errors)
+
+
+def version_mix(report, runs):
+    """uut -> {version id: runs} for runs using a version other than the
+    report's"""
+    defaults = {uut: v["id"] for uut, v in (report.get("uut_versions") or {}).items()}
+    mix = {}
+    for run in runs:
+        for uut, version in (run.get("uut_versions") or {}).items():
+            if version["id"] != defaults.get(uut):
+                counts = mix.setdefault(uut, {})
+                counts[version["id"]] = counts.get(version["id"], 0) + 1
+    return mix
+
+
 @reports.route("/<report_id>", methods=["GET"])
 def report(report_id):
+    if report_id == models.SCRATCH:
+        return redirect(url_for("scratch.index"))
     report = store.load_report(root(), report_id) or abort(404)
     runs = store.list_runs(root(), report_id)
     for run in runs:
@@ -146,6 +255,7 @@ def report(report_id):
         texts=texts,
         skipped=skipped,
         in_progress=in_progress,
+        mix=version_mix(report, runs),
     )
 
 
@@ -159,14 +269,26 @@ def run(report_id, run_id):
     template = "reports/run.html"
     if request.headers.get("HX-Request"):
         template = "reports/partials/run_body.html"
-    return render_template(
-        template, run=run, status=status, finished=finished, rows=rows, errors=errors
-    )
+    files = store.list_files(root(), report_id, run_id)
+    return render_template(template, run=run, status=status, finished=finished,
+                           rows=rows, errors=errors, files=files)
+
+
+@reports.route("/<report_id>/runs/<run_id>/files/<name>", methods=["GET"])
+def run_file(report_id, run_id, name):
+    """A file attached to the run"""
+    path = store.file_path(root(), report_id, run_id, name) or abort(404)
+    return send_file(path)
 
 
 @reports.route("/<report_id>/runs/<run_id>/rerun", methods=["POST"])
 def rerun(report_id, run_id):
-    """Queue the same closure, environment and versions as a new run"""
-    store.load_run(root(), report_id, run_id) or abort(404)
-    new_id = models.rerun(get_db(), root(), report_id, run_id)
+    """Queue the same closure, environment and versions as a new run; if
+    the environment drifted, show how (unless forced)"""
+    run = store.load_run(root(), report_id, run_id) or abort(404)
+    force = request.form.get("force") == "1"
+    try:
+        new_id = models.rerun(get_db(), root(), report_id, run_id, force=force)
+    except models.Drift as drift:
+        return render_template("reports/drift.html", run=run, drift=drift), 409
     return redirect(url_for("reports.run", report_id=report_id, run_id=new_id))

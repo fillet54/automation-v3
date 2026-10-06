@@ -56,8 +56,18 @@ class ReportObserver:
     def on_step_end(self, **kw):
         self.send("step_end", **kw)
 
+    def on_phase_start(self, **kw):
+        self.send("phase_start", **kw)
+
+    def on_phase_end(self, **kw):
+        self.send("phase_end", **kw)
+
     def on_call_start(self, **kw):
         self.send("call_start", **kw)
+
+    def on_attach(self, name, data, index=None):
+        stored = self.server.attach(self.job_id, name, data)
+        self.send("attachment", name=stored, index=index, size=len(data))
 
     def on_call_end(self, **kw):
         self.send("call_end", **kw)
@@ -152,7 +162,7 @@ class Worker:
         )
         env = host.environments.get(job["environment"])
         if env is not None:
-            details["fingerprint"] = env.fingerprint()
+            details["fingerprint"] = host.fingerprint(job["environment"])
         try:
             if mode == "force":
                 details["installed"] = install_uuts(host, job)

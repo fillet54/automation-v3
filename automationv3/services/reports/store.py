@@ -18,6 +18,7 @@ uuidv7 ids sort by creation time, so sorting run ids gives run order.
 
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
@@ -79,6 +80,14 @@ def create_report(root, **meta):
     return report_id
 
 
+def update_report(root, report_id, **fields):
+    path = report_dir(root, report_id) / "report.json"
+    report = _read_json(path)
+    report.update(fields)
+    _write_json(path, report)
+    return report
+
+
 def create_run(root, report_id, script, closure):
     """Create a run folder holding the closure (relative path -> text)"""
     run_id = uuid7()
@@ -100,6 +109,33 @@ def create_run(root, report_id, script, closure):
         },
     )
     return run_id
+
+
+def save_file(root, report_id, run_id, name, data):
+    """Store `data` (bytes) in the run's files/ folder under `name`, or a
+    numbered variant of it if taken. Returns the name used."""
+    folder = run_dir(root, report_id, run_id) / "files"
+    folder.mkdir(exist_ok=True)
+    name = Path(name).name.lstrip(".") or "file"
+    stem, suffix = Path(name).stem, Path(name).suffix
+    stored, n = name, 1
+    while (folder / stored).exists():
+        n += 1
+        stored = f"{stem}-{n}{suffix}"
+    (folder / stored).write_bytes(data)
+    return stored
+
+
+def list_files(root, report_id, run_id):
+    """Names of the files attached to a run"""
+    folder = run_dir(root, report_id, run_id) / "files"
+    return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
+
+
+def file_path(root, report_id, run_id, name):
+    """The path of an attached file, or None if there is no such file"""
+    path = run_dir(root, report_id, run_id) / "files" / Path(name).name
+    return path if path.is_file() else None
 
 
 def read_closure(root, report_id, run_id):
@@ -141,6 +177,10 @@ def update_run(root, report_id, run_id, **fields):
     run.update(fields)
     _write_json(path, run)
     return run
+
+
+def delete_run(root, report_id, run_id):
+    shutil.rmtree(run_dir(root, report_id, run_id), ignore_errors=True)
 
 
 def load_run(root, report_id, run_id):
