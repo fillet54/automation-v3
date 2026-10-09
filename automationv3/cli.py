@@ -208,8 +208,9 @@ class ConsoleObserver:
         print(f"\n{script}{' (' + where + ')' if where else ''}, {mode} mode")
 
     def on_step_end(self, form=None, passed=True, stdout="", stderr="",
-                    precondition=False, error=False, **kw):
-        mark = "ok  " if passed else ("ERR " if error else "FAIL")
+                    precondition=False, error=False, placeholders=0, **kw):
+        mark = ("TODO" if placeholders else "ok  ") if passed else \
+            ("ERR " if error else "FAIL")
         label = "precondition " if precondition else ""
         print(f"  {mark} {label}step {kw.get('index')}"
               f"{': ' + stdout if stdout else ''}")
@@ -233,6 +234,14 @@ class ConsoleObserver:
         label = title or self.forms.get(call)
         shown = stdout or (f"-> {value}" if value is not None else "")
         print(f"{indent}{mark} {label}{': ' + shown if shown else ''}")
+
+    def on_row_start(self, row=None, values=None, **kw):
+        shown = ", ".join(f"{k}={v}" for k, v in (values or {}).items())
+        print(f"    row {row}{': ' + shown if shown else ''}")
+
+    def on_row_end(self, row=None, outcome=None, **kw):
+        if outcome != "pass":
+            print(f"    row {row} -> {outcome}")
 
     def on_procedure_end(self, outcome=None, **kw):
         print(f"  -> {outcome}")
