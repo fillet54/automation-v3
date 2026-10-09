@@ -19,7 +19,7 @@ class Statement:
 
     `in_definitions` is set for the forms of the script's definitions
     section (rvt blocks marked :definitions:), and `definition` for every
-    def, defn or defblock; pages show these collapsed. `variations` is
+    def or defn; pages show these collapsed. `variations` is
     the names its block is limited to, else None (every variation);
     `block` is where its rvt block starts (None for prose) and `title`
     that block's title, if it has one. A Precondition's `precondition`
@@ -38,6 +38,7 @@ class Statement:
         self.block = block
         self.title = title
         self.precondition = None
+        self.span = None  # where the form is in the script (an edn.Span)
 
     @property
     def defines(self):
@@ -80,6 +81,8 @@ def get_statements(text):
                   None if part.prose else part.line, part.title)
         for index, (part, h, r) in enumerate(zip(parts, html, rst))
     ]
+    for statement, part in zip(statements, parts):
+        statement.span = part.span
     for n, (index, parsed, _, _) in enumerate(pieces):
         statements[index].precondition = {
             "name": parsed.name,

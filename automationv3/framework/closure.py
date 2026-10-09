@@ -7,8 +7,8 @@ core.rst of every folder it imports with `(import folder)`, then the
 script itself. That is also the load order. Nothing is executed to
 resolve it.
 
-Definitions (`def`, `defn`, `defblock`) live in core.rst files and may
-also appear in a script, typically in its definitions section, an rvt
+Definitions (`def`, `defn`) live at the top level of core.rst files and
+may also appear in a script, typically in its definitions section, an rvt
 block marked `:definitions:` that comes before any step.
 
 A deeper core.rst in the chain overrides a shallower one, but an import
@@ -22,7 +22,9 @@ rvt-variant directive; see document.py) must name variations the script
 declares, may not hold directives, and may only appear in scripts.
 
 The forms a script is made of (definitions, declarations, variations,
-preconditions) are described in language.py.
+preconditions) are described in language.py. Once the closure reads
+cleanly, analysis.py checks every name and call in it statically; its
+errors stop the script from queuing, its warnings are only shown.
 """
 
 import hashlib
@@ -87,6 +89,8 @@ class Closure:
     environments: list = field(default_factory=list)
     variations: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)
+    diagnostics: list = field(default_factory=list)  # analysis.Diagnostic
 
     @property
     def hash(self):
@@ -96,7 +100,7 @@ class Closure:
 
 def read_parts(path, text, errors):
     try:
-        return document.parse(text)
+        return document.parse(text, path=path)
     except Exception as e:
         errors.append(f"{path}: could not be read ({e})")
         return []
@@ -121,7 +125,7 @@ def lint(path, forms):
             if isinstance(form, list) and name not in DEFINITIONS | DECLARATIONS:
                 errors.append(
                     f"{path}: core.rst may only contain documentation, def, defn, "
-                    f"defblock, uut and environments, not {edn.writes(form)}"
+                    f"uut and environments, not {edn.writes(form)}"
                 )
     return errors
 
@@ -223,8 +227,9 @@ def resolve(root, script, text=None):
     closure.files[script] = text
 
     core_forms = {}
+    parsed = {script: script_parts}
     for path in core_paths:
-        parts = read_parts(path, closure.files[path], errors)
+        parts = parsed[path] = read_parts(path, closure.files[path], errors)
         core_forms[path] = [part.form for part in parts if not part.prose]
         errors.extend(lint(path, core_forms[path]))
         errors.extend(lint_variation_scopes(path, parts, []))
@@ -246,4 +251,17 @@ def resolve(root, script, text=None):
     errors.extend(lint_preconditions(script, script_forms))
     errors.extend(lint_definitions(script, script_parts))
     errors.extend(lint_variation_scopes(script, script_parts, closure.variations))
+    if not errors:
+        check(closure, parsed)
     return closure
+
+
+def check(closure, parsed=None):
+    """Run the static analysis (over the documents' parts, if already
+    `parsed`): its errors join the closure's errors, its warnings its
+    warnings"""
+    from .analysis import ERROR, analyze
+    closure.diagnostics = analyze(closure, parsed)
+    for diagnostic in closure.diagnostics:
+        target = closure.errors if diagnostic.severity == ERROR else closure.warnings
+        target.append(str(diagnostic))

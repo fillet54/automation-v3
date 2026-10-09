@@ -13,6 +13,7 @@ from flask import (
 
 from dataclasses import asdict
 
+from ..framework.excerpt import failure_view
 from ..framework.language import DIRECTIVES, head
 from ..framework.statements import get_statements
 from ..framework.uut import uut_types
@@ -49,6 +50,9 @@ def statement_rows(run, finished):
     ended = {e["index"]: e for e in events if e["kind"] == "step_end"}
     calls = call_trees(events)
     phases = precondition_phases(events, calls)
+    for index_phases in phases.values():
+        for phase in index_phases:
+            phase["failure"] = failure_of(closure, phase.get("result"))
     attachments = {}
     for event in events:
         if event["kind"] == "attachment":
@@ -72,8 +76,9 @@ def statement_rows(run, finished):
             row["step"] = index in ended
         if row["step"]:
             if index in ended:
-                row["state"] = "pass" if ended[index]["passed"] else "fail"
+                row["state"] = step_state(ended[index])
                 row["result"] = ended[index]
+                row["failure"] = failure_of(closure, ended[index])
             elif index in started:
                 row["state"] = "running"
             else:
@@ -131,23 +136,39 @@ def phase_state(phase):
         return "running"
     if phase["action"] == "check":
         return "true" if phase["passed"] else "false"
-    return "pass" if phase["passed"] else "fail"
+    return step_state(phase)
+
+
+def failure_of(files, ended):
+    """Why and where a step (or phase) failed, for display, or None. Runs
+    from before failures carried a message have none."""
+    if not ended or ended.get("passed") or "message" not in ended:
+        return None
+    return failure_view(files, ended["message"], ended.get("trace"),
+                        ended.get("stderr", "") if ended.get("error") else "")
+
+
+def step_state(ended):
+    """pass, fail (an assertion came out false) or error (something raised)"""
+    if ended["passed"]:
+        return "pass"
+    return "error" if ended.get("error") else "fail"
 
 
 def call_state(call):
+    """A suppressed call (inside try-ok? or try) is true or false; any
+    other passes, fails or errs"""
     if "passed" not in call:
         return "running"
-    if call.get("checked"):
+    if call.get("suppressed") or call.get("checked"):  # checked: older runs
         return "true" if call["passed"] else "false"
-    return "pass" if call["passed"] else "fail"
+    return step_state(call)
 
 
 def call_trees(events):
     """statement index -> its block calls as a tree, quiet calls left out.
 
-    Each call has its `children` (calls nested in a defblock call) and a
-    `nested` flag for calls the statement's own defblock nested.
-    """
+    Each call has its `children` (calls made inside a step form)."""
     calls = {}
     for event in events:
         if event["kind"] not in ("call_start", "call_end") or event.get("quiet"):

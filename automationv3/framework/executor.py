@@ -7,25 +7,28 @@ environments, variations) are skipped; every other form is a step. Statement ind
 match `statements.get_statements`, so a report can line results up with
 the rendered script.
 
-Definitions (def, defn, defblock) are not steps. A script's definitions
+Definitions (def, defn) are not steps. A script's definitions
 section is loaded before anything runs, along with its core.rst files;
 a definition elsewhere runs where it is, without being reported unless
 it fails.
 
 A step is run by `steps.run_statement`: a block written as the statement
 is the step; anything else (a defn call, an if, ...) is evaluated as
-Lisp, with the blocks it calls reported as calls of that step. See
-steps.py for how composed blocks report and fail.
+Lisp, with the blocks it calls reported as calls of that step. Only
+block calls fail a step; see steps.py for how they report and fail.
 
 Blocks limited to other variations (`:variations:`, see document.py)
 are skipped without being reported: their steps don't run and their
 definitions aren't loaded.
 
-The first failing step stops the script: the outcome is "fail" and
-later statements are not reported.
+The first failing step stops the script and later statements are not
+reported. The outcome is "fail" if an assertion came out false, and
+"error" if something raised: a block, or the script's own code (an
+unknown name, a definition that couldn't be evaluated).
 
 Preconditions run like steps: the check, then (if it failed and there
-is one) the heal and the check again. Each of these is reported as a
+is one) the heal and the check again. A check holds only if nothing in
+it failed and its value is truthy. Each of these is reported as a
 phase of the precondition's step (phase_start / phase_end, with the
 block calls it makes tagged with its phase), so pages can show a
 precondition like a titled block. A precondition that still fails
@@ -48,7 +51,7 @@ from .language import (
     parse_precondition,
     parse_variations,
 )
-from .steps import Runtime, elapsed, run_statement, running_statement
+from .steps import Runtime, elapsed, error_line, run_statement, running_statement
 
 
 def new_env():
@@ -57,13 +60,20 @@ def new_env():
 
 def run_phase(action, form, env, runtime):
     """Run one phase (a check or the heal) of a precondition, reported as
-    such. Returns a BlockResult."""
+    such. Returns a BlockResult. A check passes only if its value is
+    truthy too."""
     runtime.phase = (runtime.phase or 0) + 1
     details = dict(index=runtime.index, phase=runtime.phase, action=action)
     runtime.observer.on_phase_start(form=edn.writes(form), **details)
     started = time.monotonic()
     result = run_statement(form, env, runtime)
-    runtime.observer.on_phase_end(passed=bool(result), stdout=result.stdout,
+    if action == "check" and result and not result.value:
+        result.passed = False
+        result.message = f"{edn.writes(form)} came out {edn.writes(result.value)}"
+        span = edn.span_of(form)
+        result.trace = [span._asdict()] if span else []
+    runtime.observer.on_phase_end(passed=bool(result), error=result.error,
+                                  **failure_details(result), stdout=result.stdout,
                                   stderr=result.stderr, duration=elapsed(started),
                                   **details)
     return result
@@ -73,25 +83,28 @@ def run_precondition(form, env, runtime):
     """Check, heal if needed, check again. Returns a BlockResult."""
     parsed = parse_precondition(form)
     if parsed is None:
-        return BlockResult(False, stderr="Malformed Precondition")
+        result = BlockResult(False, stderr="Malformed Precondition")
+        result.message, result.trace = "Malformed Precondition", []
+        return result
     check, heal = parsed.check, parsed.heal
     result = run_phase("check", check, env, runtime)
     if result or heal is None:
         return result
     healed = run_phase("heal", heal, env, runtime)
-    if healed.stderr:  # the heal itself raised or had no block
-        return BlockResult(False, stdout=result.stdout, stderr=healed.stderr)
+    if not healed:  # the heal itself failed
+        healed.stdout = result.stdout
+        return healed
     result = run_phase("check", check, env, runtime)
-    return BlockResult(bool(result), stdout=f"healed; {result.stdout}".strip("; "),
-                       stderr=result.stderr)
+    result.stdout = f"healed; {result.stdout}".strip("; ")
+    return result
 
 
-def load_definitions(env, text, keep=frozenset()):
-    """Evaluate the definitions (def, defn, defblock) of a core.rst into `env`.
+def load_definitions(env, text, keep=frozenset(), path=None):
+    """Evaluate the definitions (def, defn) of a core.rst into `env`.
 
     Names in `keep` are already defined and are not overridden.
     """
-    for form in document.forms(text):
+    for form in document.forms(text, path=path):
         if head(form) in DEFINITIONS and form[1] not in keep:
             lisp.eval(form, env)
 
@@ -109,7 +122,8 @@ def execute_script(text, observer, script=None, env=None, mode="normal",
     """Run the statements of `text` in order, as `variation` (a name) if
     given.
 
-    Returns "pass", "fail", "blocked", or (in probe mode) "released".
+    Returns "pass", "fail", "error", "blocked", or (in probe mode)
+    "released".
     """
     env = env if env is not None else new_env()
     with context.running(env):
@@ -117,7 +131,7 @@ def execute_script(text, observer, script=None, env=None, mode="normal",
 
 
 def _execute(text, observer, script, env, mode, variation):
-    parts = document.parse(text)
+    parts = document.parse(text, path=script)
     observer.on_procedure_begin(script=script, statements=len(parts), mode=mode)
     preloaded = set(document.definitions_section(parts))
 
@@ -132,31 +146,44 @@ def _execute(text, observer, script, env, mode, variation):
             if index in preloaded and dict.__contains__(env, form[1]):
                 continue  # loaded with the closure
             if not _define(form, env, observer, index):
-                outcome = "fail"
+                outcome = "error"
                 break
         elif is_step(form):
-            if not _run_step(form, env, observer, index):
-                if head(form) != PRECONDITION:
-                    outcome = "fail"
-                else:
+            result = _run_step(form, env, observer, index)
+            if not result:
+                if head(form) == PRECONDITION:
                     outcome = "released" if mode == "probe" else "blocked"
+                else:
+                    outcome = "error" if result.error else "fail"
                 break
 
     observer.on_procedure_end(outcome=outcome)
     return outcome
 
 
+def failure_details(result):
+    """What a failed step's report says about why and where"""
+    if result:
+        return {}
+    return {"message": getattr(result, "message", "") or "",
+            "trace": getattr(result, "trace", None) or []}
+
+
 def _define(form, env, observer, index):
     """Evaluate a definition where it is in the script; only a failure is
     reported (as a step). Returns whether it succeeded."""
     try:
-        lisp.eval(form, env)
+        with running_statement(Runtime(observer, index)):
+            lisp.eval(form, env)  # a value may come from a block call
         return True
-    except Exception:
+    except Exception as e:
         details = dict(index=index, definition=True)
+        trace = lisp.trace(e) or [edn.span_of(form)]
         observer.on_step_start(form=edn.writes(form), **details)
-        observer.on_step_end(passed=False, stdout="", stderr=traceback.format_exc(),
-                             duration=0, **details)
+        observer.on_step_end(passed=False, error=True, stdout="",
+                             stderr=traceback.format_exc(), duration=0,
+                             message=error_line(e),
+                             trace=[span._asdict() for span in trace if span], **details)
         return False
 
 
@@ -170,8 +197,10 @@ def _run_step(form, env, observer, index):
     run = run_precondition if precondition else run_statement
     with running_statement(runtime):
         result = run(form, env, runtime)
-    observer.on_step_end(passed=bool(result), stdout=result.stdout,
-                         stderr=result.stderr, duration=elapsed(started), **details)
+    observer.on_step_end(passed=bool(result), error=result.error,
+                         stdout=result.stdout, stderr=result.stderr,
+                         duration=elapsed(started), **failure_details(result),
+                         **details)
     return result
 
 
@@ -187,11 +216,12 @@ def build_env(files, load_order, imports=(), variation=None):
     chain_names = set()
     for path in load_order[:-1]:
         if path in imports:
-            load_definitions(env, files[path], keep=chain_names)
+            load_definitions(env, files[path], keep=chain_names, path=path)
         else:
-            load_definitions(env, files[path])
+            load_definitions(env, files[path], path=path)
             chain_names = set(env)
-    load_script_definitions(env, document.parse(files[load_order[-1]]), variation)
+    script = load_order[-1]
+    load_script_definitions(env, document.parse(files[script], path=script), variation)
     return env
 
 
