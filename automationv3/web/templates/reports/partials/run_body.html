@@ -171,4 +171,30 @@
   <article class="ui-doc" style="max-width: none;">
     {{ statements(rows, render) }}
   </article>
+
+  {% if cleanups %}
+  {% call ui.section("Cleanup", subtitle="Run once the script ended, last registered first") %}
+  <ul class="ui-plain-list ui-stack ui-gap-small">
+    {% for c in cleanups %}
+    <li>{{ ui.outcome("pass" if c.passed else "error") }} <span class="ui-mono">{{ c.description }}</span>
+      {%- if c.message %} <span class="ui-step__fail">{{ c.message }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endcall %}
+  {% endif %}
+
+  {% if touched %}
+  {% call ui.section("Values touched", subtitle="Every ref this run read or wrote, and how") %}
+  {% call ui.table(["Ref", "Path", "Operations", {"label": "Steps", "align": "end"}]) %}
+    {% for c in touched %}
+    <tr>
+      <td><span class="ui-mono">{{ c.name }}</span></td>
+      <td>{{ ui.ident(c.path) }}{% if c.type %} <span class="ui-text-caption">{{ c.type }}</span>{% endif %}</td>
+      <td>{% for op in c.operations %}{{ ui.badge(op, "warning" if op == "fix" else "neutral", outline=op == "read") }} {% endfor %}</td>
+      <td class="ui-end ui-number ui-mono">{{ c.steps | join(", ") }}</td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+  {% endcall %}
+  {% endif %}
 </div>

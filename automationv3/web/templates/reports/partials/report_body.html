@@ -55,6 +55,21 @@
   {% endcall %}
   {% endif %}
 
+  {% if touched %}
+  {% call ui.section("Values touched", subtitle="Every ref the latest runs read or wrote, with the scripts and requirements that touched it") %}
+  {% call ui.table(["Path", "Operations", "Requirements", "Scripts"]) %}
+    {% for c in touched %}
+    <tr style="vertical-align: top;">
+      <td>{{ ui.ident(c.path) }}{% if c.type %} <span class="ui-text-caption">{{ c.type }}</span>{% endif %}</td>
+      <td>{% for op in c.operations %}{{ ui.badge(op, "warning" if op == "fix" else "neutral", outline=op == "read") }} {% endfor %}</td>
+      <td>{% for r in c.requirements %}{{ ui.ident(r) }} {% else %}<span class="ui-muted">—</span>{% endfor %}</td>
+      <td><ul class="ui-plain-list">{% for s in c.scripts %}<li class="ui-mono">{{ s }}</li>{% endfor %}</ul></td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+  {% endcall %}
+  {% endif %}
+
   {% if rows %}
   {% call ui.section("Runs", subtitle="The latest run of each combination; earlier runs are reruns") %}
   {% call ui.table(["Script", "Environment", "Variation", "Latest", "Earlier"]) %}

@@ -1,7 +1,9 @@
 """Core BuildingBlocks: available to every script"""
 
 from .tbd import TBD
-from .verify import Verify
-from .wait import Wait
+from .value_blocks import ClearFixedValue, Read, SetFixedValue, SetValue
+from .verify import Verify, VerifyAll, VerifyAny
+from .wait import Wait, WaitAll, WaitAny, WaitSame
 
-__all__ = [TBD, Verify, Wait]
+__all__ = [ClearFixedValue, Read, SetFixedValue, SetValue, TBD, Verify, VerifyAll,
+           VerifyAny, Wait, WaitAll, WaitAny, WaitSame]

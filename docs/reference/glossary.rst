@@ -10,6 +10,19 @@ Glossary
    closure
       A script plus every ``core.rst`` and import it loaded. Stored with each run.
 
+   ref
+      A reference to a value scripts read, wait on and drive, by its path.
+      Plugins define their own kinds, and the blocks that reach them. See
+      :doc:`../scripts/refs`.
+
+   group
+      Refs tested together, such as redundant units: Verify and Wait check
+      every member. See :doc:`../scripts/refs`.
+
+   clock
+      What a run keeps time by: the wall clock, or a simulation's, as its
+      environment says.
+
    combination
       One (script, environment, variation) a report expects a run of.
 
@@ -24,6 +37,10 @@ Glossary
 
    value block
       A block that reads something and gives it back. Reported quietly, with its value.
+
+   cleanup
+      What a block registers to run when the script ends, however it ends,
+      such as SetFixedValue releasing its value.
 
    drift
       An environment whose fingerprint no longer matches a run being rerun.

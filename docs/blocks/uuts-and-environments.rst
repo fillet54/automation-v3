@@ -123,6 +123,28 @@ Guidelines for handles:
   (``reading``, ``set-reading``) to give scripts a readable vocabulary, and
   put anything substantial into blocks.
 
+Keeping time
+------------
+
+A run keeps time by one clock, the one its environment gives:
+``Environment.clock(handles)``, called with the run's UUT handles (name to
+handle) before the script starts. Wait's timeouts, its pauses between checks
+and ``(Wait 2s)`` all go by it. Return ``None`` (the default) for the wall
+clock, on real hardware, or a :class:`~automationv3.framework.clock.Clock`:
+
+``WallClock()``
+   Real time.
+
+``SimClock(time_ref, step=None)``
+   A simulation's time, read from a ref through the Read that accepts it.
+   Sleeping waits, in real time, for the simulation to get that far; for a
+   simulation that only moves when stepped, pass ``step(seconds)`` to run it
+   forward instead.
+
+The sample ``sim`` environment gives the simulated Vehicle Manager's clock
+when ``vm`` is under test: ``SimClock`` on ``vm.obc.sim-time``, stepping the
+platform frame by frame.
+
 The lifecycle of a job
 ----------------------
 
