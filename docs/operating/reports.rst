@@ -12,10 +12,10 @@ Creating a report
 **Reports → New report** asks for:
 
 - a **name**, e.g. "Brakes, release 1.1 candidate";
-- the **workspace** its scripts come from;
-- one **version per UUT type**, the default for everything added.
+- the **workspace** its scripts come from.
 
-The report starts empty.
+The report starts empty. Its UUT versions come from the first tests added
+to it (see `UUT versions`_).
 
 Adding to a report
 ------------------
@@ -28,16 +28,51 @@ Adding to a report
    Adds one script, without tracking its requirements.
 
 Each addition queues every combination of the script's environments and
-variations (you can narrow both), using the report's UUT versions unless you
-override them for that addition. If additions use different versions, the
-report shows the mix.
+variations (you can narrow both), on the report's UUT versions.
 
-Combinations that have already passed in the report are left out of an
-addition, unless you tick **Run again what already passed**.
+Combinations that have already passed on the report's versions are left out
+of an addition, unless you tick **Run again what already passed**.
+
+UUT versions
+~~~~~~~~~~~~
+
+A report tests one version of each UUT its scripts use, and those versions
+are the only ones that count:
+
+- The first addition that needs a UUT sets the report's version for it: the
+  queue dialog offers a version (the newest by default) only for a UUT the
+  report has none for yet. Later additions run on the report's versions.
+- **Versions…**, beside the versions in the report's header, changes them.
+  It shows how many combinations the change leaves outdated, and queues
+  nothing. It waits while runs are in progress, and a frozen report keeps
+  its versions.
+- A combination whose latest run used another version is **outdated**:
+  amber, e.g. *Passed on vm 3.1.0*, never green. Its requirement can't be
+  green until it is brought up to date. The header counts them.
+- To bring them up to date, use **Update tests…** (it offers everything that
+  hasn't passed on the report's versions) or a run's **Rerun on vm 3.2.0**,
+  which runs the same script again on the report's versions.
+
+The header lists only the UUTs the report's runs use.
 
 The Requirements page and the script view also have an **Add to** / **Queue
 in** report picker. Leaving it blank creates a new report in one step, named
 after what it covers.
+
+Tracking requirements before their tests exist
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A report can follow the development of a whole subsystem, or any set of
+requirements, from before any script is written. On the Requirements page,
+pick a subsystem and tick **Select all in** it (or pick requirements one by
+one: those no script references yet can be picked too). If nothing can run
+yet, the dialog offers to **track** them instead: the report lists them as
+*no tests*, which is neither green nor red.
+
+As scripts are written, **Update tests…** on the report checks every tracked
+requirement against the workspace again, with every test added on its own,
+and runs what it finds, leaving out what already passed on the report's
+versions.
 
 The rollup
 ----------
@@ -57,9 +92,70 @@ every script linked to it:
      - the latest run of any linked combination failed
    * - partial
      - anything else: not run yet, queued, running, blocked or error
+   * - no tests
+     - no script references it yet
+
+A combination whose latest run used other UUT versions than the report's
+counts as outdated, which is never green (see `UUT versions`_).
 
 Linked scripts that weren't added, and variations that were left out, count
 as not run, so a requirement is only green when its whole coverage passed.
+
+Reading a report
+----------------
+
+A report's pages share a navigation column on the left:
+
+**Overview**
+   The summary, each subsystem's state, every open issue (a combination
+   whose latest run didn't pass) with why, and the report's document.
+
+**Runs**
+   Every tracked requirement, grouped by its subsystem: its text and state,
+   and a row per script, environment and variation with the outcome,
+   attempts and duration. A row that didn't pass says why underneath: the
+   step that failed and its message, steps still to be written, or not run.
+
+   In the navigation, Runs opens into a tree of subsystems, their
+   requirements, and the tests run for each, by their titles. Scripts added
+   on their own, without a requirement, are under **Other tests**. Each entry
+   has a dot for how it stands:
+
+   .. list-table::
+      :widths: 20 80
+
+      * - green
+        - passed
+      * - red
+        - failed, or ended in an error
+      * - amber
+        - partial: incomplete, steps to be written, blocked, or outdated
+          (ran on another UUT version than the report's)
+      * - hollow
+        - not run yet, or no tests yet
+      * - pulsing
+        - running
+
+   A subsystem or requirement also shows how many of its entries have
+   issues. Branches with issues start open; **Issues only** hides the rest.
+   The navigation remembers what you open and close.
+
+   Clicking a subsystem shows only its requirements; a requirement also
+   scrolls to it, and a test to its rows. The address follows, e.g.
+   ``/reports/<id>/runs?subsystem=EPS#req-VM-EPS-002``, so it can be shared,
+   and back and forward work.
+
+**Values touched**
+   The values the latest runs read, set or fixed through connectors, grouped
+   by connector (e.g. ``vm.eps``), with every fixed value listed first.
+
+**History**
+   What was added to the report, every combination's latest and earlier
+   runs, and scripts that couldn't be added.
+
+While runs are in progress, the page and its navigation refresh every few
+seconds. Rename a report with the pencil beside its title; its name is the
+title of its exported document too.
 
 Reading a run
 -------------
@@ -76,3 +172,77 @@ A run page shows the script as it ran, for the variation it ran:
   phase.
 
 Earlier runs of the same combination are kept and listed with the latest.
+
+Issuing a report
+----------------
+
+When a report has to be handed over as a formal document, export it. An
+export **freezes** the report and writes ``report-<id>.zip``:
+
+``report.pdf``
+   The document: a title page, contents, a signature page, the applicable
+   and reference documents, then the report itself (identification, a
+   summary, open issues, every requirement with its text and verdict, and
+   one line per combination). Only failures are spelled out, with the step
+   that failed and why.
+
+``report-<id>/``
+   The report folder as it is kept: ``report.json``, and for each run the
+   files it executed, every event it recorded and the files attached to it.
+
+``template/``
+   The document template the PDF was made with.
+
+``MANIFEST.sha256``
+   A SHA-256 for every file in the two folders above. The PDF prints the
+   manifest's own SHA-256, on its title page and under Identification, so
+   anyone can check the bundle is the one the document describes.
+
+``report.rst`` and ``report.tex``
+   The generated body and the whole document, to rebuild the PDF.
+
+Before exporting, fill in the report's **Document** (on the Overview,
+**Edit…**): its number, revision and author, who signs for each role
+on the signature page, and its applicable and reference documents, one per
+line as ``NUMBER | REVISION | TITLE``. Requirement texts are copied into the
+report when requirements are added, so the PDF quotes what was tested
+against. The document's title is the report's name.
+
+**Freeze & export** needs every run to have finished. A frozen report takes
+no more runs: its add buttons and **Rerun** are gone, and the report can't
+be picked as a target. Its **Download** button gets the bundle. If a problem
+turns up, **Reopen** it, fix what's wrong, and export again; only whether a
+report is frozen is kept, not a history of freezes, so the manifest's SHA-256
+is what tells two exports apart.
+
+The same works without the server, on a report folder:
+
+.. code-block:: console
+
+   $ automation-v3 report edit reports/<id> --title "Brakes qualification" \
+         --number TR-0042 --revision A --author "J. Smith" \
+         --sign "Approved by=J. Doe" --applicable "SRS-1 | C | Requirements"
+   $ automation-v3 report export reports/<id> --out issued/
+   $ automation-v3 report reopen reports/<id>
+
+Making the PDF needs a TeX distribution with ``latexmk`` (e.g. TeX Live).
+
+The document template
+~~~~~~~~~~~~~~~~~~~~~
+
+A workspace keeps its template in a ``report/`` folder beside its ``rvts/``
+folder; without one, a built-in placeholder template (a made-up company) is
+used. Start from the built-in one, in
+``automationv3/services/reports/template/``:
+
+``template.json``
+   The company name, the marking printed in every footer, the document type
+   on the title page, and the signature page's roles.
+
+``document.tex``
+   The LaTeX document, as a Jinja template written with ``((( value )))``
+   and ``((* statement *))`` so it doesn't clash with LaTeX's braces. It
+   lays out the title page, headers and footers, signature page and
+   documents table, and places the report's body.
+
+``logo.pdf``, and any other file ``document.tex`` includes.

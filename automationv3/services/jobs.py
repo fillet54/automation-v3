@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from ..framework.closure import Closure, resolve
 from ..framework.planning import build_plan
 from .reports import store
+from .requirements import models as requirement_models
 
 ALLOWED_STATUS = ["available", "busy", "missing"]
 
@@ -70,6 +71,7 @@ def enqueue(conn, root, report_id, script, files, load_order,
     `fingerprint_hash` pins the job to workers whose environment has that
     fingerprint; `run_fields` are recorded in run.json as they are.
     """
+    check_open(root, report_id)
     uut_versions = uut_versions or {}
     run_id = store.create_run(root, report_id, script, files)
     store.update_run(
@@ -104,6 +106,30 @@ def enqueue(conn, root, report_id, script, files, load_order,
     return run_id
 
 
+def check_open(root, report_id):
+    """Raise QueueError if the report is frozen: issued, so no more runs
+    go into it until it is reopened"""
+    if store.is_frozen(store.load_report(root, report_id)):
+        raise QueueError(["The report is frozen: reopen it to add runs"])
+
+
+def known_requirements(conn, ids):
+    found = (requirement_models.find_by_id(conn, id) for id in ids)
+    return [r for r in found if r is not None]
+
+
+def requirement_texts(conn, ids):
+    """id -> text of the requirements the database knows, to keep in a
+    report so its document quotes what was tested against"""
+    return {r.id: r.text for r in known_requirements(conn, ids)}
+
+
+def requirement_subsystems(conn, ids):
+    """id -> subsystem of the requirements the database knows, to keep in
+    a report so its pages can group them"""
+    return {r.id: r.subsystem for r in known_requirements(conn, ids) if r.subsystem}
+
+
 def closure_hash(files, load_order):
     return Closure(load_order[-1], files, load_order).hash
 
@@ -116,9 +142,16 @@ def create_report(root, workspace, name="", uut_versions=None):
                                scripts=[], additions=[])
 
 
-def check_runnable(plan):
-    """Raise QueueError if the plan has errors or nothing to run"""
-    if plan.errors or not plan.runs():
+def untested(plan):
+    """The plan's requirements no script references yet"""
+    return [r for r, scripts in plan.requirements.items() if not scripts]
+
+
+def check_runnable(plan, track=False):
+    """Raise QueueError if the plan has errors, or nothing to run. With
+    `track`, a plan with requirements no script references yet may run
+    nothing: it adds them to a report to track until scripts are written."""
+    if plan.errors or not (plan.runs() or (track and untested(plan))):
         errors = list(plan.errors) or ["Nothing to run"]
         errors += [f"{s.script}: {s.skipped}" for s in plan.scripts if s.skipped]
         raise QueueError(errors)
@@ -128,16 +161,31 @@ def add_plan(conn, root, report_id, plan, requirements=None):
     """Queue every run of `plan` in an existing report. `requirements`
     (id -> linked scripts) join the report's tracked requirements.
 
-    Returns the run ids. Raises QueueError if nothing can run.
+    Returns the run ids. Raises QueueError if nothing can run and there
+    are no requirements to track: requirements without tests yet are
+    tracked all the same.
     """
-    check_runnable(plan)
+    check_runnable(plan, track=bool(requirements))
+    check_open(root, report_id)
     runs = plan.runs()
     report = store.load_report(root, report_id)
+    # The report's versions are the ones that count: an addition runs on
+    # them, and a UUT the report has no version for yet takes the plan's
+    current = report.get("uut_versions") or {}
+    plan.uut_versions = {name: current.get(name, version)
+                         for name, version in plan.uut_versions.items()}
+    versions = {**current, **{name: version for name, version in plan.uut_versions.items()
+                              if name not in current and runs}}
     summary = plan.summary()
     store.update_report(
         root,
         report_id,
+        uut_versions=versions,
         requirements={**report.get("requirements", {}), **(requirements or {})},
+        requirement_texts={**report.get("requirement_texts", {}),
+                           **requirement_texts(conn, requirements or {})},
+        requirement_subsystems={**report.get("requirement_subsystems", {}),
+                                **requirement_subsystems(conn, requirements or {})},
         scripts=merge_scripts(report.get("scripts", []), summary["scripts"]),
         additions=[*report.get("additions", []), {
             "added": store.now_iso(),
@@ -190,9 +238,9 @@ def queue_plan(conn, root, plan, name=None):
     requirements it covers: the one-step path from a selection.
 
     Returns (report_id, run_ids). Raises QueueError if the plan has
-    errors or nothing to run.
+    errors, or nothing to run and no requirements to track.
     """
-    check_runnable(plan)
+    check_runnable(plan, track=True)
     report_id = create_report(root, plan.workspace, name or default_name(plan),
                               plan.uut_versions)
     return report_id, add_plan(conn, root, report_id, plan, plan.requirements)
@@ -207,20 +255,25 @@ def default_name(plan):
 
 
 def reports_for(root, workspace):
-    """Reports of `workspace` a selection can be added to, newest first"""
+    """Reports of `workspace` a selection can be added to (not frozen),
+    newest first"""
     if not root or not workspace:
         return []
-    return [r for r in store.list_reports(root) if r.get("workspace") == workspace]
+    return [r for r in store.list_reports(root)
+            if r.get("workspace") == workspace and not store.is_frozen(r)]
 
 
 def passed_combinations(root, report_id):
     """(script, environment, variation) whose latest run in the report
-    passed"""
+    passed on the report's current UUT versions (an outdated pass isn't)"""
+    from .reports import rollup
+    report = store.load_report(root, report_id)
     latest = {}
     for run in store.list_runs(root, report_id):  # oldest first
         variation = (run.get("variation") or {}).get("name")
         latest[(run["script"], run.get("environment"), variation)] = run
-    return {key for key, run in latest.items() if run.get("outcome") == "pass"}
+    return {key for key, run in latest.items()
+            if run.get("outcome") == "pass" and not rollup.stale_versions(report, run)}
 
 
 def queue_script(conn, root, workspace_root, script, text=None,
@@ -246,6 +299,7 @@ def queue_script(conn, root, workspace_root, script, text=None,
         versions=versions,
         texts={script: text} if text is not None else None,
     )
+    check_runnable(plan)  # a script must run: there's nothing to track
     report_id, run_ids = queue_plan(conn, root, plan)
     return report_id, run_ids[0]
 
@@ -265,16 +319,26 @@ class Drift(Exception):
 
 def rerun(conn, root, report_id, run_id, force=False):
     """Queue the run again, exactly: the same closure, environment,
-    variation and UUT versions, as a new run in the same report.
+    variation and UUT versions, as a new run in the same report. A run
+    outdated by the report's versions is queued on them instead.
 
     A run that recorded its environment's fingerprint is rerun only on
     a worker whose environment still has it; if no live worker does,
     Drift is raised. `force` queues it anyway, marked non_identical.
     """
+    from .reports import rollup
     run = store.load_run(root, report_id, run_id)
     files = store.read_closure(root, report_id, run_id)
     pin, extra = None, {"rerun_of": run_id}
-    if run.get("fingerprint") is not None:
+    versions = run.get("uut_versions")
+    report = store.load_report(root, report_id)
+    if rollup.stale_versions(report, run):
+        # Outdated: the same closure, on the report's versions now. A new
+        # install, so no fingerprint to match.
+        current = report["uut_versions"]
+        versions = {name: current.get(name, version) for name, version in versions.items()}
+        extra["updated_from"] = run.get("uut_versions")
+    elif run.get("fingerprint") is not None:
         live = live_fingerprints(conn, run.get("environment"))
         if run["fingerprint_hash"] in {fingerprint_hash(fp) for fp in live.values()}:
             pin = run["fingerprint_hash"]
@@ -287,7 +351,7 @@ def rerun(conn, root, report_id, run_id, force=False):
             })
     return enqueue(conn, root, report_id, run["script"], files,
                    run.get("load_order", [run["script"]]),
-                   run.get("environment"), run.get("uut_versions"),
+                   run.get("environment"), versions,
                    run.get("imports", []), run.get("variation"),
                    fingerprint_hash=pin, **extra)
 

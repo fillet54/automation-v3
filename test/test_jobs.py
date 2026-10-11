@@ -4,6 +4,7 @@ import textwrap
 import unittest
 import uuid
 from datetime import datetime, timedelta
+from dataclasses import asdict
 from pathlib import Path
 
 
@@ -908,16 +909,107 @@ class TestWorkerAgainstServer(unittest.TestCase):
             self.assertEqual(phases, states, script)
 
     def new_report(self, name="Build 7", version="1.0.0"):
+        """A report on demo `version` (as if its first tests had set it), or
+        on no versions yet if `version` is None"""
         response = self.http.post("/reports/new", data={
-            "name": name, "workspace": self.branch, "version-demo": version})
+            "name": name, "workspace": self.branch})
         self.assertEqual(response.status_code, 302, response.get_data(True))
-        return response.headers["Location"].rstrip("/").split("/")[-1]
+        report_id = response.headers["Location"].rstrip("/").split("/")[-1]
+        if version:
+            store.update_report(self.root, report_id, uut_versions={
+                "demo": asdict(Demo().find_version(version))})
+        return report_id
 
     def add(self, report_id, **form):
         response = self.http.post("/runner/queue", data={
             "report": report_id, "configured": "1", "environment": "sim", **form})
         self.assertEqual(response.status_code, 302, response.get_data(True))
         self.assertTrue(response.headers["Location"].endswith(report_id))
+
+    def track_untested(self):
+        """R9 is in the requirements database, but no script references it"""
+        from automationv3.framework.requirement import Requirement
+        from automationv3.services.requirements import models as requirement_models
+        with connect(self.tmp / "test.db") as conn:
+            requirement_models.insert(conn, [Requirement("R9", "Brakes shall not fade.",
+                                                         "BRK")])
+
+    def test_requirements_without_tests_are_tracked_until_scripts_reference_them(self):
+        self.track_untested()
+        report_id = self.new_report()
+        dialog = self.http.get("/runner/new", query_string={
+            "report": report_id, "requirement": "R9"}).get_data(True)
+        self.assertIn("without tests yet", dialog)
+        self.assertIn("Track 1 requirement in the report", dialog)
+        self.add(report_id, requirement="R9")
+
+        report = store.load_report(self.root, report_id)
+        self.assertEqual(report["requirements"], {"R9": []})
+        self.assertEqual(report["requirement_subsystems"], {"R9": "BRK"})
+        self.assertEqual(store.list_runs(self.root, report_id), [])
+        (r9,) = rollup.requirement_rollup(report, [])
+        self.assertEqual(r9["color"], "untested")
+        overview = self.http.get(f"/reports/{report_id}").get_data(True)
+        self.assertIn("Without tests", overview)
+        self.assertIn("1 without tests", overview)
+        self.assertIn("Update tests", overview)
+        runs = self.http.get(f"/reports/{report_id}/runs").get_data(True)
+        self.assertIn("No script references this requirement yet", runs)
+
+        # A script is written for it: updating the report's tests runs it
+        write_tree(self.gitdir / "rvts", {
+            "BRA/fade.rst": doc("Fade :req:`R9`", rvt("(Verify (under-limit? 5))"))})
+        dialog = self.http.get("/runner/new", query_string={
+            "report": report_id, "requirement": "R9"}).get_data(True)
+        self.assertIn("Add 1 run to the report", dialog)
+        self.add(report_id, requirement="R9")
+        self.assertEqual(self.worker.work_once(), "pass")
+        report = store.load_report(self.root, report_id)
+        self.assertEqual(report["requirements"], {"R9": ["BRA/fade.rst"]})
+        rows = rollup.combinations(report, store.list_runs(self.root, report_id),
+                                   lambda run: "pending")
+        self.assertEqual(rollup.requirement_rollup(report, rows)[0]["color"], "green")
+
+    def test_a_new_report_can_track_requirements_alone(self):
+        self.track_untested()
+        response = self.http.post("/runner/queue", data={
+            "workspace": self.branch, "requirement": "R9"})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        report_id = response.headers["Location"].rstrip("/").split("/")[-1]
+        report = store.load_report(self.root, report_id)
+        self.assertEqual((report["requirements"], report["uut_versions"]), ({"R9": []}, {}))
+
+        # Its first runs give it its UUT versions
+        self.add(report_id, requirement="R1", variation=["BRA/modes.rst::low"],
+                 **{"version-demo": "1.0.0"})
+        self.assertEqual(store.load_report(self.root, report_id)["uut_versions"]["demo"]["id"],
+                         "1.0.0")
+        page = self.http.get(f"/reports/{report_id}").get_data(True)
+        self.assertNotIn("also demo", page)
+
+    def test_nothing_to_run_or_track_is_refused(self):
+        response = self.http.post("/runner/queue", data={
+            "workspace": self.branch, "script": "plain/lint.rst"})
+        self.assertIn("Nothing to run", response.get_data(True))
+        self.assertEqual(store.list_reports(self.root), [])
+
+    def test_subsystem_links_keep_the_chosen_report(self):
+        self.track_untested()
+        report_id = self.new_report()
+        page = self.http.get("/requirements/", query_string={
+            "workspace": self.branch, "report": report_id}).get_data(True)
+        self.assertIn(f"/requirements/?subsystem=BRK&amp;workspace={self.branch}"
+                      f"&amp;report={report_id}", page)
+        page = self.http.get("/requirements/").get_data(True)
+        self.assertIn(f"/requirements/?subsystem=BRK&amp;workspace={self.branch}\"", page)
+
+    def test_every_requirement_can_be_picked(self):
+        self.track_untested()
+        page = self.http.get("/requirements/", query_string={
+            "workspace": self.branch, "subsystem": "BRK"}).get_data(True)
+        self.assertIn('value="R9"', page)
+        self.assertNotIn("disabled", page.split('value="R9"')[1].split(">")[0])
+        self.assertIn("Select all", page)
 
     def test_a_report_grows_by_requirements_and_single_tests(self):
         report_id = self.new_report()
@@ -948,8 +1040,9 @@ class TestWorkerAgainstServer(unittest.TestCase):
 
         page = self.http.get(f"/reports/{report_id}").get_data(True)
         self.assertIn("Build 7", page)
-        self.assertIn("Additions", page)
         self.assertIn(f"report={report_id}", page)  # the Add actions
+        history = self.http.get(f"/reports/{report_id}/history").get_data(True)
+        self.assertIn("Additions", history)
 
     def test_adding_leaves_out_what_already_passed(self):
         report_id = self.new_report()
@@ -968,18 +1061,91 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.add(report_id, script="BRA/tc.rst", rerun="BRA/tc.rst")
         self.assertEqual(len(store.list_runs(self.root, report_id)), 2)
 
-    def test_an_addition_can_override_the_reports_uut_version(self):
-        report_id = self.new_report(version="1.0.0")
+    def test_the_first_tests_added_set_the_reports_versions(self):
+        report_id = self.new_report(version=None)
+        self.assertEqual(store.load_report(self.root, report_id)["uut_versions"], {})
+        self.assertNotIn("version-demo", self.http.get("/reports/new").get_data(True))
+        self.add(report_id, script="BRA/tc.rst", **{"version-demo": "1.0.0"})
+        report = store.load_report(self.root, report_id)
+        self.assertEqual(report["uut_versions"]["demo"]["id"], "1.0.0")
+
+        # Later additions run on the report's versions: no picking another
+        dialog = self.http.get("/runner/new", query_string={
+            "report": report_id, "script": "BRA/modes.rst"}).get_data(True)
+        self.assertIn("The report's version", dialog)
+        self.assertNotIn('name="version-demo"', dialog)
+        self.add(report_id, script="BRA/modes.rst", variation=["BRA/modes.rst::low"],
+                 **{"version-demo": "1.1.0"})
+        versions = {r["uut_versions"]["demo"]["id"] for r in store.list_runs(self.root, report_id)}
+        self.assertEqual(versions, {"1.0.0"})
+
+    def test_the_header_shows_only_the_uuts_the_runs_use(self):
+        report_id = self.new_report()
+        store.update_report(self.root, report_id, uut_versions={
+            **store.load_report(self.root, report_id)["uut_versions"],
+            "vm": {"id": "3.2.0", "digest": "x"}})
+        self.add(report_id, script="BRA/tc.rst")
+        page = self.http.get(f"/reports/{report_id}").get_data(True)
+        self.assertIn("demo 1.0.0", page)
+        self.assertNotIn("vm 3.2.0", page)
+
+    def test_changing_versions_outdates_runs_until_they_are_brought_up_to_date(self):
+        report_id = self.new_report()
+        self.add(report_id, script="BRA/tc.rst")
+        self.assertEqual(self.worker.work_once(), "pass")
+        (old,) = store.list_runs(self.root, report_id)
+
+        form = self.http.get(f"/reports/{report_id}/versions",
+                             query_string={"version-demo": "1.1.0"}).get_data(True)
+        self.assertIn("<strong>1</strong> combination will be outdated", form)
+        partial = self.http.get(f"/reports/{report_id}/versions",  # as htmx asks for it
+                                query_string={"version-demo": "1.1.0"},
+                                headers={"HX-Request": "true"})
+        self.assertEqual(partial.status_code, 200)
+        self.assertIn("<strong>1</strong> combination will be outdated", partial.get_data(True))
+        response = self.http.post(f"/reports/{report_id}/versions",
+                                  data={"version-demo": "1.1.0"})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        report = store.load_report(self.root, report_id)
+        self.assertEqual(report["uut_versions"]["demo"]["id"], "1.1.0")
+        self.assertEqual(len(store.list_runs(self.root, report_id)), 1)  # nothing queued
+
+        (row,) = rollup.combinations(report, [old], lambda run: "pending")
+        self.assertEqual((row["state"], row["outdated"]), ("outdated", {"demo": "1.0.0"}))
+        page = self.http.get(f"/reports/{report_id}/runs").get_data(True)
+        self.assertIn("Passed on demo 1.0.0", page)
+        self.assertIn("1 outdated", page)
+        self.assertEqual(models.passed_combinations(self.root, report_id), set())
         dialog = self.http.get("/runner/new", query_string={
             "report": report_id, "script": "BRA/tc.rst"}).get_data(True)
-        self.assertRegex(dialog, r'<option value="1.0.0" selected')
+        self.assertIn("Add 1 run to the report", dialog)
 
-        self.add(report_id, script="BRA/tc.rst", **{"version-demo": "1.1.0"})
-        (run,) = store.list_runs(self.root, report_id)
-        self.assertEqual(run["uut_versions"]["demo"]["id"], "1.1.0")
-        page = self.http.get(f"/reports/{report_id}").get_data(True)
-        self.assertIn("also demo 1.1.0 in 1 run", page)
-        self.assertIn("override", page)
+        # Rerun brings it up to date: the same closure, on the report's versions
+        run_page = self.http.get(f"/reports/{report_id}/runs/{old['id']}").get_data(True)
+        self.assertIn("Rerun on demo 1.1.0", run_page)
+        self.http.post(f"/reports/{report_id}/runs/{old['id']}/rerun")
+        new = store.list_runs(self.root, report_id)[-1]
+        self.assertEqual(new["uut_versions"]["demo"]["id"], "1.1.0")
+        self.assertEqual(new["updated_from"]["demo"]["id"], "1.0.0")
+        self.assertEqual(self.worker.work_once(), "pass")
+        rows = rollup.combinations(store.load_report(self.root, report_id),
+                                   store.list_runs(self.root, report_id), lambda run: "x")
+        self.assertEqual([r["state"] for r in rows], ["pass"])
+
+    def test_versions_stay_while_runs_are_in_progress_or_frozen(self):
+        report_id = self.new_report()
+        self.add(report_id, script="BRA/tc.rst")
+        response = self.http.post(f"/reports/{report_id}/versions",
+                                  data={"version-demo": "1.1.0"})
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("in progress", response.get_data(True))
+        self.worker.work_once()
+        store.set_frozen(self.root, report_id, True)
+        response = self.http.post(f"/reports/{report_id}/versions",
+                                  data={"version-demo": "1.1.0"})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(store.load_report(self.root, report_id)["uut_versions"]["demo"]["id"],
+                         "1.0.0")
 
     def test_add_to_report_from_requirements_and_viewer(self):
         report_id = self.new_report()
