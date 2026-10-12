@@ -66,6 +66,9 @@ Special forms
      - conditional
    * - ``(do forms...)``
      - evaluate in order, returning the last
+   * - ``(and forms...)``, ``(or forms...)``
+     - evaluate left to right only until the result is decided, returning
+       that value
    * - ``(let [name value ...] body...)``
      - local bindings
    * - ``(fn name? [params] body...)``
@@ -99,14 +102,32 @@ Arithmetic and comparison
    (``sqrt``, ``pi``, ...).
 
 Logic
-   ``and``, ``or`` (both evaluate every argument), ``not``.
+   ``not``. ``and`` and ``or`` are special forms: they short-circuit.
+   ``and`` returns the first falsy value or the last value; with no arguments
+   it returns true. ``or`` returns the first truthy value or the last value;
+   with no arguments it returns nil. Truthiness keeps the existing rules:
+   nil, false, zero and empty collections are falsy.
 
 Sequences
    ``first``, ``rest``, ``cons``, ``append``, ``count``, ``list``, ``map``,
-   ``take``, ``cycle``, ``range``, ``partition``, ``apply``.
+   ``take``, ``cycle``, ``range``, ``partition``, ``apply``, ``nth``,
+   ``vector``, ``vec``, ``filter``, ``reduce``.
+
+   These are eager: ``map``, ``filter``, ``take``, ``rest``, ``cons``,
+   ``partition``, ``vec`` and ``range`` return EDN vectors, which can be counted, indexed
+   and read more than once. ``cycle`` alone is endless; bound it with
+   ``take`` before passing it to anything else.
+
+   ``(range end)``, ``(range start end)`` and ``(range start end step)``
+   return a finite EDN vector of integers, excluding ``end``. The default
+   start is 0 and step is 1; negative steps are allowed, zero is an error.
+   Unlike the earlier unbounded counter, ``(range)`` requires a bound and
+   ``(range 5)`` is ``[0 1 2 3 4]``.
 
 Maps
-   ``assoc``, ``dissoc`` (both return copies).
+   ``assoc``, ``dissoc`` (both return copies), ``get``, ``get-in``,
+   ``contains?``, ``keys``, ``vals``. ``get`` takes a map's key, a set's
+   member or a sequence's index, and gives nil (or a default) when missing.
 
 Predicates
    ``nil?``, ``some?``, ``number?``, ``symbol?``, ``list?``,
@@ -118,6 +139,47 @@ Strings and output
 Refs
    ``group``, ``same?``, ``ref?``; plugins add their own, such as the
    Vehicle Manager's ``connector``. See :doc:`../scripts/refs`.
+
+Collection helpers
+------------------
+
+``(get collection key default?)``
+   Read a map key or a nonnegative sequence index. Missing entries return
+   the default, or ``nil``. Existing ``false`` and ``nil`` values are kept.
+
+``(get-in collection [key ...] default?)``
+   Follow nested map keys and sequence indexes. An empty path returns the
+   original value. A missing part returns the default, or ``nil``.
+
+``(nth collection index default?)``
+   Read a zero-based sequence or iterator index. A missing index raises an
+   error unless a default is supplied. Negative indexes are missing;
+   booleans and noninteger indexes are errors.
+
+``(contains? collection key)``
+   Test map/set membership or whether a sequence index exists. This tests
+   indexes, not sequence values: ``(contains? [10 20] 1)`` is true,
+   ``(contains? [10 20] 20)`` is false.
+
+``(keys map)``, ``(vals map)``
+   Return vectors in the map's insertion order.
+
+``(vector value ...)``, ``(vec collection)``
+   Construct a vector, or copy/materialize an iterable into one. ``vec``
+   on a map gives its keys. It is useful for the iterators returned by
+   ``map`` and ``take``.
+
+``(filter predicate collection)``
+   Return a vector of items for which the predicate is truthy.
+
+``(reduce function collection)``, ``(reduce function initial collection)``
+   Accumulate a result. Without ``initial``, use the first item; on an empty
+   collection call the function with no arguments (``(reduce + [])`` is 0).
+   With ``initial``, an empty collection returns it.
+
+``keys``, ``vals``, ``vec`` and ``filter`` return EDN vectors, not iterators,
+so their results can be counted, reused and shown in reports. ``nil`` is
+treated as an empty collection by those functions and by ``reduce``.
 
 Literals
 --------
