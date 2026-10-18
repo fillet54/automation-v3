@@ -1,28 +1,28 @@
 """Report and run pages, rendered from the filesystem store"""
 
+from dataclasses import asdict
+from pathlib import Path
+
 from flask import (
     Blueprint,
     abort,
     current_app,
     redirect,
     render_template,
-    send_file,
     request,
+    send_file,
+    send_from_directory,
     url_for,
 )
+from werkzeug.security import safe_join
 
-from dataclasses import asdict, dataclass
-
-from ..framework.excerpt import failure_view
-from ..framework.language import DIRECTIVES, head
-from ..framework.statements import get_statements
 from ..framework.uut import uut_types
 from ..services import jobs as models
-from ..services.reports import export, rollup, store
+from ..services.reports import build, export, rollup, store
 from ..services.workspace import find_worktrees
 from .db import get_db
-from .grouping import STATE_ORDER, group, statement_item
-from . import report_view
+from . import documents, report_view
+from .docs import in_shell
 
 reports = Blueprint("reports", __name__)
 
@@ -39,134 +39,11 @@ def run_status(run):
     return job.status if job else "unknown"
 
 
-def key(event):
-    """A step's events are keyed by its statement index, and its row when
-    it ran in a table block"""
-    return (event.get("index"), event.get("row"))
-
-
-def statement_rows(run, finished):
-    """The rendered script, each statement paired with its step result.
-    Statements limited to variations other than the run's are left out.
-    A table block's rows become one entry, holding each row's steps."""
-    closure = store.read_closure(root(), run["report_id"], run["id"])
-    text = closure.get(run["script"], "")
-    events = store.read_events(root(), run["report_id"], run["id"])
-
-    found = Results(
-        started={key(e) for e in events if e["kind"] == "step_start"},
-        ended={key(e): e for e in events if e["kind"] == "step_end"},
-        calls=call_trees(events),
-        attachments={},
-        closure=closure,
-        finished=finished,
-    )
-    phases = precondition_phases(events, {i: c for (i, r), c in found.calls.items()
-                                          if r is None})
-    for index_phases in phases.values():
-        for phase in index_phases:
-            phase["failure"] = failure_of(closure, phase.get("result"))
-    for event in events:
-        if event["kind"] == "attachment":
-            found.attachments.setdefault(key(event), []).append(event)
-    table_rows = {e["index"]: e["rows"] for e in events if e["kind"] == "table_start"}
-    row_events = {}
-    for event in events:
-        if event["kind"] in ("row_start", "row_end"):
-            row_events.setdefault((event["index"], event["row"]), {}).update(
-                {k: v for k, v in event.items() if k not in ("seq", "ts")})
-    variation = (run.get("variation") or {}).get("name")
-
-    statements = get_statements(text)
-    in_table = set()
-    rows = []
-    for index, statement in enumerate(statements):
-        if index in in_table:
-            continue
-        if variation and statement.variations and variation not in statement.variations:
-            continue  # limited to other variations: not part of this run
-        if statement.table_rows:
-            steps = [i for i in range(index + 1, len(statements))
-                     if statements[i].table == statement.table]
-            steps = steps[:next((n for n, i in enumerate(steps)
-                                 if i != index + 1 + n), len(steps))]
-            in_table.update(steps)
-            rows.append(table_item(statement, index, steps, statements, found,
-                                   table_rows.get(index), row_events, variation))
-            continue
-        item = step_item(statement, index, None, found, phases.get(index, []))
-        rows.append(item)
-
-    errors = [e for e in events if e["kind"] == "error"]
-    return group(rows, variation), errors
-
-
-@dataclass
-class Results:
-    started: set
-    ended: dict
-    calls: dict
-    attachments: dict
-    closure: dict
-    finished: bool
-
-
-def step_item(statement, index, row, found, phases=()):
-    """One statement with its result (in `row`, for a table block's step)"""
-    form = statement.statement
-    item = statement_item(
-        statement,
-        step=isinstance(form, list) and head(form) not in DIRECTIVES,
-        calls=found.calls.get((index, row), []),
-        phases=phases,
-        attachments=found.attachments.get((index, row), []),
-    )
-    if statement.definition:
-        # Definitions aren't steps; only a failed one has a result
-        item["step"] = (index, row) in found.ended
-    if item["step"]:
-        if (index, row) in found.ended:
-            ended = found.ended[(index, row)]
-            item["state"] = step_state(ended)
-            item["result"] = ended
-            item["failure"] = failure_of(found.closure, ended)
-        elif (index, row) in found.started:
-            item["state"] = "running"
-        else:
-            item["state"] = "not run" if found.finished else "pending"
-    return item
-
-
-def table_item(statement, index, steps, statements, found, names, row_events,
-               variation):
-    """A table block as one entry: its rows table, then each row with its
-    steps' results"""
-    item = statement_item(statement, step=True)
-    if names is None:  # not reached: the rows as written
-        from ..framework.language import parse_table
-        names = [row.name for row in parse_table("", statement.statement, [])]
-    item["rows"] = []
-    for name in names:
-        event = row_events.get((index, name), {})
-        if "outcome" in event:
-            state = {"pass": "pass", "fail": "fail", "error": "error"}[event["outcome"]]
-        elif event:
-            state = "running"
-        else:
-            state = "not run" if found.finished else "pending"
-        row_steps = [step_item(statements[i], i, name, found) for i in steps
-                     if not (variation and statements[i].variations
-                             and variation not in statements[i].variations)]
-        if state == "pass" and any(s.get("state") == "tbd" for s in row_steps):
-            state = "tbd"
-        item["rows"].append({"name": name, "values": event.get("values", {}),
-                             "state": state, "message": event.get("message"),
-                             "steps": row_steps})
-    states = [row["state"] for row in item["rows"]]
-    item["state"] = min(states, key=STATE_ORDER.index) if states else "not run"
-    if "result" not in item:
-        item["result"] = None
-    return item
+@reports.app_template_filter()
+def make_id(text):
+    """An anchor as docutils makes it (see documents/core.py :anchor:)"""
+    from docutils.nodes import make_id as docutils_id
+    return docutils_id(text)
 
 
 @reports.app_template_filter()
@@ -187,89 +64,6 @@ def duration(seconds):
         return f"{ms / 1000:.3f} s"
     minutes, ms = divmod(ms, 60_000)
     return f"{minutes}:{ms / 1000:06.3f}"
-
-
-def precondition_phases(events, calls):
-    """statement index -> the phases its precondition ran (check, heal,
-    check again), in order: each has its action, state, result and the
-    block calls made in it"""
-    phases = {}
-    for event in events:
-        if event["kind"] in ("phase_start", "phase_end"):
-            phase = phases.setdefault((event["index"], event["phase"]), {})
-            phase.update({k: v for k, v in event.items()
-                          if k not in ("kind", "seq", "ts")})
-            if event["kind"] == "phase_end":
-                phase["result"] = event
-    by_index = {}
-    for (index, number), phase in sorted(phases.items()):
-        phase["state"] = phase_state(phase)
-        phase["calls"] = [c for c in calls.get(index, []) if c.get("phase") == number]
-        by_index.setdefault(index, []).append(phase)
-    return by_index
-
-
-def phase_state(phase):
-    """A check is true or false (false is expected before a heal); a heal
-    passes or fails"""
-    if "result" not in phase:
-        return "running"
-    if phase["action"] == "check":
-        return "true" if phase["passed"] else "false"
-    return step_state(phase)
-
-
-def failure_of(files, ended):
-    """Why and where a step (or phase) failed, for display, or None. Runs
-    from before failures carried a message have none."""
-    if not ended or ended.get("passed") or "message" not in ended:
-        return None
-    return failure_view(files, ended["message"], ended.get("trace"),
-                        ended.get("stderr", "") if ended.get("error") else "")
-
-
-def step_state(ended):
-    """pass, fail (an assertion came out false), error (something raised)
-    or tbd (it passed, but reached steps not written yet)"""
-    if ended["passed"]:
-        return "tbd" if ended.get("placeholders") else "pass"
-    return "error" if ended.get("error") else "fail"
-
-
-def call_state(call):
-    """A suppressed call (inside try-ok? or try) is true or false; any
-    other passes, fails or errs"""
-    if "passed" not in call:
-        return "running"
-    if call.get("suppressed") or call.get("checked"):  # checked: older runs
-        return "true" if call["passed"] else "false"
-    if call.get("block_kind") == "placeholder":
-        return "tbd"
-    return step_state(call)
-
-
-def call_trees(events):
-    """(statement index, row) -> its block calls as a tree, quiet calls
-    left out. Each call has its `children` (calls made inside a step
-    form)."""
-    calls = {}
-    for event in events:
-        if event["kind"] not in ("call_start", "call_end") or event.get("quiet"):
-            continue
-        call = calls.setdefault((*key(event), event["call"]), {"children": []})
-        call.update({k: v for k, v in event.items() if k not in ("kind", "seq", "ts")})
-    for call in calls.values():
-        call["state"] = call_state(call)
-
-    trees = {}
-    for (index, row, _), call in sorted(calls.items(), key=lambda kv: (
-            kv[0][0], str(kv[0][1]), kv[0][2])):
-        parent = calls.get((index, row, call.get("parent")))
-        if parent is not None:
-            parent["children"].append(call)
-        else:
-            trees.setdefault((index, row), []).append(call)
-    return trees
 
 
 @reports.route("/", methods=["GET"])
@@ -303,7 +97,8 @@ def new():
         if workspace not in workspaces:
             errors.append("Pick a workspace")
         if not errors:
-            report_id = models.create_report(root(), workspace, name)
+            report_id = models.create_report(root(), workspace, name,
+                                             template=workspace_template(workspace))
             return redirect(url_for("reports.report", report_id=report_id))
     return render_template("reports/new.html", workspaces=workspaces,
                            form=request.form, errors=errors)
@@ -365,13 +160,20 @@ PAGES = ("overview", "runs", "values", "history")
 
 @reports.route("/<report_id>", methods=["GET"])
 def report(report_id):
+    """The report's document: live, or once frozen and built, its site"""
     if report_id == models.SCRATCH:
         return redirect(url_for("scratch.index"))
+    report = store.load_report(root(), report_id) or abort(404)
+    if store.is_frozen(report) and build.site(root(), report_id) is not None and \
+            (build.status(root(), report_id) or {}).get("state") == "done":
+        return redirect(url_for("reports.site", report_id=report_id))
     return render_page(report_id, "overview")
 
 
 @reports.route("/<report_id>/<any(runs, values, history):page>", methods=["GET"])
 def report_page(report_id, page):
+    if page == "runs":  # the report's document shows its runs
+        return redirect(url_for("reports.report", report_id=report_id, **request.args))
     return render_page(report_id, page)
 
 
@@ -404,7 +206,16 @@ def render_page(report_id, page, errors=(), status=200):
         errors=list(errors),
         connectors=None,
         text_changed=text_changed(report),
+        build=build.status(root(), report_id),
+        report_id=report_id,
+        log=build_log(report_id),
     )
+    if page == "overview":
+        live = report_context(report, context["in_progress"],
+                              subsystem=context["subsystem"],
+                              text_changed=context["text_changed"])
+        context["body"], context["problems"] = documents.report_document(
+            export.source(root(), report_id), live, poll=block_poll(report_id, live))
     if page == "values":
         touched = rollup.ref_rollup(
             report, view["rows"],
@@ -413,14 +224,84 @@ def render_page(report_id, page, errors=(), status=200):
     return render_template(f"reports/{page}.html", **context), status
 
 
+def report_context(report, in_progress, **extra):
+    """The Context the report's document is shown with, live"""
+    return documents.report_context(root(), report["id"], lambda run: run_status(run),
+                                    blocks=in_progress, **extra)
+
+
+def block_poll(report_id, live):
+    """How a data block of the report's document refreshes: while runs are
+    in progress, from its own URL"""
+    if not live.extra.get("blocks"):
+        return None
+    args = {k: v for k, v in request.args.items() if k == "subsystem"}
+    return lambda node: url_for("reports.block", report_id=report_id,
+                                serial=node["serial"], **args)
+
+
+@reports.route("/<report_id>/block/<int:serial>", methods=["GET"])
+def block(report_id, serial):
+    """One data block of the report's document, as it is now. It keeps
+    refreshing itself while runs are in progress."""
+    report = store.load_report(root(), report_id) or abort(404)
+    in_progress = any(r.get("outcome") is None for r in store.list_runs(root(), report_id))
+    live = report_context(report, True, subsystem=request.args.get("subsystem"),
+                          text_changed=text_changed(report))
+    found = documents.report_block(export.source(root(), report_id), serial, live,
+                                   poll=block_poll(report_id, live) if in_progress else None)
+    return found if found is not None else abort(404)
+
+
+@reports.route("/<report_id>/source", methods=["GET", "POST"])
+def source(report_id):
+    """Edit the report's document: its report.rst, with a live preview"""
+    report = store.load_report(root(), report_id) or abort(404)
+    errors = []
+    text = export.source(root(), report_id)
+    if request.method == "POST":
+        text = request.form.get("source", "").replace("\r\n", "\n")
+        try:
+            export.set_source(root(), report_id, text)
+        except export.ExportError as e:
+            errors.append(str(e))
+        else:
+            return redirect(url_for("reports.report", report_id=report_id))
+    body, problems = documents.report_document(text, report_context(report, False))
+    return render_template("reports/source.html", report=report, text=text, body=body,
+                           problems=problems, errors=errors,
+                           frozen=store.is_frozen(report)), 409 if errors else 200
+
+
+@reports.route("/<report_id>/preview", methods=["POST"])
+def preview(report_id):
+    """The document as `source` (being edited) would show it"""
+    report = store.load_report(root(), report_id) or abort(404)
+    body, problems = documents.report_document(request.form.get("source", ""),
+                                               report_context(report, False))
+    return render_template("reports/partials/preview.html", body=body, problems=problems)
+
+
+@reports.route("/<report_id>/template", methods=["POST"])
+def refresh_template(report_id):
+    """Copy the workspace's report template into the report again (its
+    document stays as it is)"""
+    report = store.load_report(root(), report_id) or abort(404)
+    if store.is_frozen(report):
+        return render_page(report_id, "overview", ["The report is frozen: reopen it first"], 409)
+    export.install_template(root(), report_id, workspace_template(report.get("workspace")),
+                            with_source=False)
+    return redirect(url_for("reports.source", report_id=report_id))
+
+
 def text_changed(report):
     """The tracked requirements whose text in the report's context is no
     longer the text the report recorded when it took them on"""
-    recorded = report.get("requirement_versions") or {}
+    recorded = report.get("requirement_snapshots") or {}
     current = models.requirement_versions(get_db(), recorded,
                                           report.get("requirement_context"))
     return {id for id, v in recorded.items()
-            if id in current and current[id]["text_hash"] != v["text_hash"]}
+            if id in current and current[id]["text_hash"] != v.get("text_hash")}
 
 
 @reports.route("/<report_id>/rename", methods=["POST"])
@@ -437,15 +318,24 @@ def rename(report_id):
     return redirect(target)
 
 
-def report_template(report):
-    """The document template of the report's workspace, else the built-in
-    one"""
+def server_url():
+    """The server's base URL, for links from exported documents: the
+    SERVER_URL setting, else the URL this request came in on"""
+    return current_app.config.get("SERVER_URL") or request.host_url
+
+
+def workspace_template(name):
+    """The document template of a workspace, else the built-in one"""
     try:
-        workspace = find_worktrees(current_app.config["WORKSPACE_PATH"]).get(
-            report.get("workspace"))
+        workspace = find_worktrees(current_app.config["WORKSPACE_PATH"]).get(name)
     except Exception:  # not a git repository, or git missing
         workspace = None
     return export.find_template(workspace)
+
+
+def report_template(report):
+    """The template the report renders with"""
+    return export.report_template(root(), report["id"])
 
 
 @reports.route("/<report_id>/document", methods=["GET", "POST"])
@@ -479,19 +369,87 @@ def document(report_id):
 
 @reports.route("/<report_id>/export", methods=["POST"])
 def export_report(report_id):
-    """Freeze the report and write its PDF and bundle"""
+    """Freeze the report: its site and PDF build in the background"""
     report = store.load_report(root(), report_id) or abort(404)
     try:
-        export.export(root(), report_id, template=report_template(report),
-                      requirement_texts=models.requirement_texts(
-                          get_db(), report.get("requirements", {})))
+        # BUILD_WAIT builds before answering (tests); else in the background
+        export.freeze(root(), report_id, base_url=server_url(),
+                      snapshots=models.requirement_snapshots(
+                          get_db(), report.get("requirements", {}),
+                          report.get("requirement_context")),
+                      wait=bool(current_app.config.get("BUILD_WAIT")))
     except export.ExportError as e:
         return render_page(report_id, "overview", [str(e)], 409)
     return redirect(url_for("reports.report", report_id=report_id))
 
 
+@reports.route("/<report_id>/rebuild", methods=["POST"])
+def rebuild(report_id):
+    """Build a frozen report's site and PDF again (after a failed build)"""
+    report = store.load_report(root(), report_id) or abort(404)
+    if not store.is_frozen(report):
+        abort(409)
+    build.start(root(), report_id, server_url())
+    return redirect(url_for("reports.report", report_id=report_id))
+
+
+@reports.route("/<report_id>/bundle", methods=["POST"])
+def make_bundle(report_id):
+    """Write the frozen report's bundle (report-<id>.zip), and download it"""
+    store.load_report(root(), report_id) or abort(404)
+    try:
+        path = export.bundle(root(), report_id,
+                             store.report_dir(root(), report_id) / export.EXPORTS)
+    except export.ExportError as e:
+        return render_page(report_id, "overview", [str(e)], 409)
+    return send_file(path, as_attachment=True)
+
+
+@reports.route("/<report_id>/report.pdf", methods=["GET"])
+def pdf(report_id):
+    """The frozen report's PDF"""
+    found = build.build_dir(root(), report_id) / "report.pdf"
+    return send_file(found) if found.is_file() else abort(404)
+
+
+@reports.route("/<report_id>/build", methods=["GET"])
+def build_status(report_id):
+    """A frozen report's build, as it stands: a banner, refreshing itself
+    while it builds; once built, the page reloads into the site"""
+    store.load_report(root(), report_id) or abort(404)
+    found = build.status(root(), report_id) or {}
+    response = render_template("reports/partials/build.html", report_id=report_id,
+                               build=found, log=build_log(report_id))
+    if found.get("state") == "done":
+        return response, 200, {"HX-Redirect": url_for("reports.report", report_id=report_id)}
+    return response
+
+
+def build_log(report_id):
+    path = build.build_dir(root(), report_id) / "log.txt"
+    return path.read_text(errors="replace")[-4000:] if path.is_file() else ""
+
+
+@reports.route("/<report_id>/site/", defaults={"filename": "index.html"}, methods=["GET"])
+@reports.route("/<report_id>/site/<path:filename>", methods=["GET"])
+def site(report_id, filename):
+    """The frozen report's site: its pages in the app's shell, with the
+    report's actions; everything else as it is"""
+    report = store.load_report(root(), report_id) or abort(404)
+    folder = build.site(root(), report_id)
+    if folder is None:
+        return redirect(url_for("reports.report", report_id=report_id))
+    if not filename.endswith(".html"):
+        return send_from_directory(folder, filename)
+    path = safe_join(str(folder), filename)
+    if path is None or not Path(path).is_file():
+        abort(404)
+    return in_shell(Path(path).read_text(encoding="utf-8"), "reports/site_shell.html",
+                    report=report, bundles=[p.name for p in export.exports(root(), report_id)])
+
+
 @reports.route("/<report_id>/reopen", methods=["POST"])
-def reopen(report_id):
+def reopen(report_id):  # its build goes too: it no longer describes the report
     store.load_report(root(), report_id) or abort(404)
     export.reopen(root(), report_id)
     return redirect(url_for("reports.report", report_id=report_id))
@@ -509,20 +467,27 @@ def run(report_id, run_id):
     run = store.load_run(root(), report_id, run_id) or abort(404)
     status = run_status(run)
     finished = run.get("outcome") is not None
-    rows, errors = statement_rows(run, finished)
+    events = store.read_events(root(), report_id, run_id)
+    seen = request.args.get("seen", type=int)
+    if request.headers.get("HX-Request") and seen == len(events) and not finished:
+        return "", 204  # nothing new: the page stays as it is
 
     template = "reports/run.html"
     if request.headers.get("HX-Request"):
         template = "reports/partials/run_body.html"
     files = store.list_files(root(), report_id, run_id)
-    events = store.read_events(root(), report_id, run_id)
+    errors = [e for e in events if e["kind"] == "error"]
+    document = documents.run_document(
+        root(), report_id, run, lambda r: run_status(r),
+        [export.report_template(root(), report_id) / "snippets"])
     cleanups = [e for e in events if e["kind"] == "cleanup"]
     report = store.load_report(root(), report_id)
     frozen = store.is_frozen(report)
     stale = rollup.stale_versions(report, run) if report else {}
     current = (report or {}).get("uut_versions") or {}
     return render_template(template, run=run, status=status, finished=finished,
-                           rows=rows, errors=errors, files=files, frozen=frozen,
+                           document=document, seen=len(events), errors=errors,
+                           files=files, frozen=frozen,
                            rerun_on=", ".join(f"{n} {current[n]['id']}" for n in sorted(stale)),
                            touched=rollup.touched(events), cleanups=cleanups)
 
