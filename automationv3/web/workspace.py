@@ -15,11 +15,12 @@ from ..framework.excerpt import excerpt
 from ..services import jobs
 from ..services.reports import store
 from ..services.requirements import models as requirement_models
-from ..services.workspace import FileNode, committed_text, edited_files, find_worktrees, is_binary
+from ..services.workspace import FileNode, is_binary
 from .db import get_db
 from . import documents
 from .auth import can_change
-from .jobs import checked_in_root, live_environments
+from .client_mode import build_choices, central
+from .jobs import checked_in_root, live_environments, workspaces
 
 
 def expanded_nodes(conn, workspace_id, root):
@@ -64,12 +65,29 @@ def requirement_context():
     """:req: references on a workspace's pages read the requirements in
     the context the workspace verifies (see app.requirement_lookup)"""
     root = worktrees().get((request.view_args or {}).get("id"))
-    if root is not None:
+    if root is None:
+        return
+    if current_app.config.get("CENTRAL") is not None:
+        # The local client has no requirements of its own: the central
+        # server resolves the context the workspace names
+        g.requirement_context = configured_context(root)
+    else:
         g.requirement_context, _ = requirement_models.workspace_context(get_db(), root)
 
 
+def configured_context(root):
+    """The requirements context named in the workspace's automation.json,
+    unchecked; None for trunk"""
+    import json
+    path = Path(root) / requirement_models.WORKSPACE_CONFIG
+    try:
+        return json.loads(path.read_text()).get("requirements") or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def worktrees():
-    return find_worktrees(current_app.config["WORKSPACE_PATH"])
+    return workspaces().branches()
 
 
 def workspace_or_404(id):
@@ -189,7 +207,7 @@ def changes(ws, files):
     `files` to the text on disk"""
     out = []
     for path in files:
-        before = committed_text(ws.root, path) or ""
+        before = workspaces().committed_text(ws.id, path) or ""
         after = (ws.root / path).read_text() if (ws.root / path).is_file() else ""
         out.append((path, list(difflib.unified_diff(
             before.splitlines(), after.splitlines(), "checked in", "in work", lineterm="", n=3))))
@@ -207,7 +225,7 @@ def render_view(ws, node, errors=None, variation=None, files=None):
     closure = None
     if not is_binary(node.path) and is_script(relpath, node.path.read_text()):
         closure = resolve(ws.root, relpath)
-    edited = edited_files(ws.root)
+    edited = workspaces().edited(ws.id)
     in_work = [f for f in dict.fromkeys([relpath, *(closure.load_order if closure else [])])
                if f in edited]
     source, path = ws.root, node.path
@@ -255,6 +273,8 @@ def render_view(ws, node, errors=None, variation=None, files=None):
         errors=(errors or []) + [e for e in (closure.errors if closure else [])
                                  if not closure.diagnostics or e not in diagnostic_errors(closure)],
         diagnostics=diagnostics,
+        builds=build_choices(closure.uuts)
+        if central() is not None and closure and not closure.errors else [],
     )
 
 

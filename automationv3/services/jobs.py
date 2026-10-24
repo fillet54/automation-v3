@@ -336,7 +336,7 @@ def passed_combinations(root, report_id):
 
 
 def queue_script(conn, root, workspace_root, script, text=None,
-                 environment=None, versions=None, workspace="", owner=None):
+                 environment=None, versions=None, workspace="", owner=None, commit=None):
     """Queue one script, in one environment, as a new report.
 
     The environment defaults to the first the script declares. Every
@@ -359,7 +359,7 @@ def queue_script(conn, root, workspace_root, script, text=None,
         texts={script: text} if text is not None else None,
     )
     check_runnable(plan)  # a script must run: there's nothing to track
-    report_id, run_ids = queue_plan(conn, root, plan, owner=owner)
+    report_id, run_ids = queue_plan(conn, root, plan, owner=owner, commit=commit)
     return report_id, run_ids[0]
 
 
@@ -390,7 +390,7 @@ def rerun(conn, root, report_id, run_id, force=False, owner=None):
     files = store.read_closure(root, report_id, run_id)
     pin, extra = None, {"rerun_of": run_id}
     versions = run.get("uut_versions")
-    report = store.load_report(root, report_id)
+    report = store.load_report(root, report_id) or {}  # scratch has none
     if rollup.stale_versions(report, run):
         # Outdated: the same closure, on the report's versions now. A new
         # install, so no fingerprint to match.
@@ -858,6 +858,7 @@ def run_again(conn, root, workspace_root, run_id, owner=None):
         run.get("workspace", ""),
         workspace_root,
         [run["script"]],
+        scratch=True,
         environments=[run["environment"]] if run.get("environment") else None,
         versions={uut: v["id"] for uut, v in (run.get("uut_versions") or {}).items()},
         variations={f"{run['script']}::{variation}"} if variation else None,

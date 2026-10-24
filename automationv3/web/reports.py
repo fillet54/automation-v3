@@ -7,6 +7,7 @@ from flask import (
     Blueprint,
     abort,
     current_app,
+    g,
     redirect,
     render_template,
     request,
@@ -19,8 +20,8 @@ from werkzeug.security import safe_join
 from ..framework.uut import uut_types
 from ..services import jobs as models
 from ..services.reports import access, build, export, rollup, store
-from ..services.workspace import find_worktrees
 from .auth import can_change, mine_only, owner_email
+from .jobs import workspaces
 from .db import get_db
 from . import documents, report_view
 from .docs import in_shell
@@ -31,18 +32,36 @@ reports = Blueprint("reports", __name__)
 READ_ONLY = {"reports.preview", "reports.new", "reports.make_bundle"}
 
 
+# Pages that only change a report, refused even to look at for non-members
+EDIT_PAGES = {"reports.document", "reports.versions"}
+
+
+def may_change_this():
+    """May the current user change the report this request is about? True
+    when it's about no report, or scratch (whose runs are each their own)."""
+    if "may_change" not in g:
+        report_id = (request.view_args or {}).get("report_id")
+        if not report_id or report_id == models.SCRATCH:
+            g.may_change = True
+        else:
+            report = store.load_report(root(), report_id) or abort(404)
+            g.may_change = can_change(report)
+    return g.may_change
+
+
 @reports.before_request
 def check_change():
     """Only a report's owner, its collaborators and admins change it"""
-    if request.method != "POST" or request.endpoint in READ_ONLY:
-        return None
-    report_id = (request.view_args or {}).get("report_id")
-    if not report_id or report_id == models.SCRATCH:
-        return None
-    report = store.load_report(root(), report_id) or abort(404)
-    if not can_change(report):
+    changing = request.method == "POST" and request.endpoint not in READ_ONLY
+    if (changing or request.endpoint in EDIT_PAGES) and not may_change_this():
         abort(403, "Only the report's owner, its collaborators and admins can change it")
     return None
+
+
+@reports.context_processor
+def change_buttons():
+    """`can_change` for every report page: whether to show what changes it"""
+    return {"can_change": may_change_this()}
 
 
 def is_mine(report, email):
@@ -103,7 +122,7 @@ def index():
 
 def uut_choices():
     """UUT name -> version ids, newest first, for every UUT plugin"""
-    return {name: [v.id for v in reversed(cls().list_versions())]
+    return {name: [v.id for v in reversed(cls().report_versions())]
             for name, cls in sorted(uut_types().items())}
 
 
@@ -111,7 +130,7 @@ def uut_choices():
 def new():
     """Create an empty report: a name and a workspace. Its UUT versions
     come from the first tests added to it."""
-    workspaces = sorted(find_worktrees(current_app.config["WORKSPACE_PATH"]))
+    branches = sorted(workspaces().branches())
     errors = []
     if request.method == "POST":
         form = request.form
@@ -119,14 +138,14 @@ def new():
         workspace = form.get("workspace")
         if not name:
             errors.append("A report needs a name")
-        if workspace not in workspaces:
+        if workspace not in branches:
             errors.append("Pick a workspace")
         if not errors:
             report_id = models.create_report(root(), workspace, name,
                                              template=workspace_template(workspace),
                                              owner=owner_email())
             return redirect(url_for("reports.report", report_id=report_id))
-    return render_template("reports/new.html", workspaces=workspaces,
+    return render_template("reports/new.html", workspaces=branches,
                            form=request.form, errors=errors)
 
 
@@ -159,7 +178,8 @@ def versions(report_id):
     if request.method == "POST" and not errors:
         updated = dict(current)
         for name, id in chosen.items():
-            version = uut_types()[name]().find_version(id) if name in uut_types() else None
+            uut = uut_types()[name]() if name in uut_types() else None
+            version = uut.find_version(id, uut.report_versions()) if uut else None
             if version is None:
                 errors.append(f"{name} has no version {id}")
             else:
@@ -235,7 +255,6 @@ def render_page(report_id, page, errors=(), status=200):
         build=build.status(root(), report_id),
         report_id=report_id,
         log=build_log(report_id),
-        can_change=can_change(report),
     )
     if page == "overview":
         live = report_context(report, context["in_progress"],
@@ -354,7 +373,7 @@ def server_url():
 def workspace_template(name):
     """The document template of a workspace, else the built-in one"""
     try:
-        workspace = find_worktrees(current_app.config["WORKSPACE_PATH"]).get(name)
+        workspace = workspaces().root(name)
     except Exception:  # not a git repository, or git missing
         workspace = None
     return export.find_template(workspace)

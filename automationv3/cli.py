@@ -1,7 +1,7 @@
 """Automation Framework
 
 Usage:
-    automation-v3 demo [--path PATH] [--port PORT] [--no-docs]
+    automation-v3 demo [--path PATH] [--port PORT] [--no-docs] [--debug]
     automation-v3 server [--port PORT] [--dbpath PATH]
                          [--workspace-path PATH] [--reports-path PATH]
                          [--docs-path PATH] [--local-worker] [--config PATH]
@@ -11,13 +11,23 @@ Usage:
     automation-v3 run SCRIPT... [--root PATH] [--config PATH]
                       [--env NAME]... [--variation NAME]... [--filter EXPR]
                       [--uut NAME=VERSION]... [--reports-path PATH]
+    automation-v3 client [--port PORT] [--workspace-path PATH] [--server URL]
+                         [--config PATH] [--data-path PATH] [--debug]
+    automation-v3 login --server URL [--email EMAIL]
+    automation-v3 logout [--server URL]
+    automation-v3 whoami [--server URL]
+    automation-v3 builds [--server URL]
+    automation-v3 scratch SCRIPT... [--root PATH] [--server URL]
+                          [--env NAME]... [--variation NAME]...
+                          [--uut NAME=VERSION]...
+                          [--no-wait]
     automation-v3 report edit REPORT [--title TEXT] [--number TEXT]
                          [--revision TEXT] [--author TEXT]
                          [--sign ROLE=NAME]... [--applicable DOC]...
                          [--reference DOC]...
     automation-v3 report export REPORT [--out DIR] [--template DIR]
     automation-v3 report reopen REPORT
-    automation-v3 requirements import FOLDER... [--dbpath PATH]
+    automation-v3 requirements import FOLDER... [--dbpath PATH] [--server URL]
     automation-v3 requirements log [--limit N] [--dbpath PATH]
     automation-v3 requirements history ID [--dbpath PATH]
     automation-v3 requirements diff FROM TO [--spec KEY]
@@ -32,6 +42,21 @@ Commands:
                            with a worker in the same process
     worker                 take jobs from a server and run them
     run                    run scripts on this machine, without a server
+    client                 the local client's web UI, on this machine only:
+                           your worktrees' scripts, checked as you write them,
+                           run in scratch on the central server (or here,
+                           with --config). Sign in first with login
+    login                  sign this machine in to a central server: it
+                           emails you a link to approve it
+    logout                 sign this machine out, and revoke its token
+    whoami                 who this machine is signed in as
+    scratch                run scripts from your worktree in the central
+                           server's scratch space, on its workers: in-work
+                           edits included. Waits and prints each step.
+                           With --uut NAME=local it uses your local build
+                           of NAME, uploading it first if it isn't yet
+    builds                 your local builds (see client.json), and whether
+                           each is uploaded
     report edit            set a report's document fields: its title,
                            number, revision and author, who signs it, and
                            its applicable and reference documents
@@ -39,7 +64,9 @@ Commands:
                            report-<id>.zip
     report reopen          unfreeze an exported report, so runs can be
                            added to it again
-    requirements import    import DOORS export folders, in order
+    requirements import    import DOORS export folders, in order: into the
+                           database, or with --server into a central
+                           server (admins only)
     requirements log       the latest imports, and what each changed
     requirements history   every change to a requirement, and the
                            baselines it is in
@@ -53,7 +80,8 @@ Options:
     --port=PORT            tcp port to bind to [default: 8080]
     --dbpath=PATH          path to application database file
                            [default: ./automationv3.db]
-    --workspace-path=PATH  path to git repo [default: ./]
+    --workspace-path=PATH  path to git repo [default: ./] (not used when the
+                           settings name a [git] remote to mirror)
     --reports-path=PATH    directory holding reports and runs
                            [default: ./reports]
     --docs-path=PATH       built HTML documentation to serve at /docs
@@ -70,11 +98,19 @@ Options:
                            (hosting the environments in --config)
     --root=PATH            root script path SCRIPTs are relative to
                            [default: ./]
+    --server=URL           a central server (default: the one you last
+                           signed in to)
+    --email=EMAIL          your work email (asked for if not given)
+    --no-wait              queue and print the runs' links, without waiting
+    --data-path=PATH       where the client keeps its own scratch runs
+                           (default: ~/.local/share/automation-v3/client)
     --env=NAME             environment to run in (default: all hosted)
     --variation=NAME       variation to run (default: all)
     --filter=EXPR          EDN predicate selecting variations
     --uut=NAME=VERSION     UUT version to use (default: newest)
-    --debug                enables autoload [default: false]
+    --debug                Flask's development server, with its debugger
+                           and reloading on code changes, on 127.0.0.1
+                           only [default: false]
     REPORT                 a report's folder (in the reports path)
     --title=TEXT           the report's name, its document's title
     --number=TEXT          the document's number
@@ -129,13 +165,19 @@ def main(argv=None):
         sys.exit(f"{e}\nFix or uninstall the plugin, then start again.")
     if args["run"]:
         sys.exit(run(args))
+    if args["login"] or args["logout"] or args["whoami"] or args["scratch"] \
+            or args["builds"]:
+        sys.exit(client_command(args))
     if args["report"]:
         sys.exit(report(args))
     if args["requirements"]:
         sys.exit(requirements(args))
 
-    print(__banner__)
-    if args["demo"]:
+    if not reloaded():  # once, not again on each --debug restart
+        print(__banner__)
+    if args["client"]:
+        start_client(args)
+    elif args["demo"]:
         start_demo(args)
     elif args["server"]:
         start_server(args)
@@ -150,14 +192,52 @@ def port(args):
     return value
 
 
-def serve(app, args, name, reload=True):
+def serve(app, args, name, reload=True, host="0.0.0.0"):
     from waitress import serve
 
     if args["--debug"]:
-        app.run(port=port(args), debug=True, use_reloader=reload)
+        # Flask's debugger runs code typed into its error pages: this machine only
+        if not reloaded():
+            print(f"   {name} started in debug mode: http://localhost:{port(args)}/ "
+                  "(this machine only)")
+        app.run(host="127.0.0.1", port=port(args), debug=True, use_reloader=reload)
     else:
         print(f"   {name} started: http://localhost:{port(args)}/")
-        serve(app, port=port(args), threads=8)
+        serve(app, host=host, port=port(args), threads=8)
+
+
+def data_home():
+    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(base) / "automation-v3"
+
+
+def start_client(args):
+    """The local client's web UI, for this machine only (127.0.0.1)"""
+    from .services import client
+    from .services.database import connect, init_db
+    from .web.app import create_app
+
+    try:
+        central = client.CentralClient.signed_in(args["--server"])
+        me = central.whoami()
+    except client.ClientError as e:
+        sys.exit(str(e))
+    workspace_path = Path(args["--workspace-path"]).resolve()
+    if not workspace_path.exists():
+        sys.exit("--workspace-path=PATH should exist")
+    data = Path(args["--data-path"] or data_home() / "client").resolve()
+    (data / "reports").mkdir(parents=True, exist_ok=True)
+    db_path = data / "client.db"
+    with closing(connect(db_path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        init_db(conn)
+    app = create_app(DB_PATH=db_path, WORKSPACE_PATH=workspace_path,
+                     REPORTS_PATH=data / "reports", CENTRAL=central,
+                     LOCAL_WORKER=bool(args["--config"]))
+    print(f"   Signed in to {central.server} as {me['email']}")
+    if args["--config"] and serving_process(args):
+        start_local_worker(db_path, data / "reports", args["--config"])
+    serve(app, args, "Client", host="127.0.0.1")
 
 
 def start_server(args):
@@ -196,17 +276,31 @@ def start_server(args):
         DOCS_PATH=Path(docs_path).resolve() if docs_path else None,
         SETTINGS=settings,
     )
+    if settings.git is not None:
+        from .services.mirror import MirrorError
+        print(f"   Mirroring {settings.git.remote}")
+        try:
+            app.config["WORKSPACES"].refresh()
+        except MirrorError as e:
+            sys.exit(str(e))
+        if not settings.git.webhook_secret:
+            print("   No [git] webhook_secret: pushes show only when a report is queued")
     if args["--local-worker"] and serving_process(args):
         start_local_worker(db_path, reports_path, args["--config"])
     serve(app, args, "Server")
 
 
 def start_demo(args):
-    """Set up a fresh demo and serve it, with a worker in-process"""
-    from .demo import DemoError, setup
+    """Set up a fresh demo and serve it, with a worker in-process. With
+    --debug, the reloader runs this again in a new process at the start and
+    after each code change: those reuse the demo the first one set up."""
+    from .demo import DemoError, existing, setup
 
     try:
-        demo = setup(args["--path"], docs=not args["--no-docs"])
+        if reloaded():
+            demo = existing(args["--path"])
+        else:
+            demo = setup(args["--path"], docs=not args["--no-docs"])
     except DemoError as e:
         sys.exit(str(e))
     start_server({
@@ -220,9 +314,15 @@ def start_demo(args):
     })
 
 
+def reloaded():
+    """Is this a process the --debug reloader started (which serves), not
+    the one you ran (which only watches the code and restarts it)?"""
+    return os.environ.get("WERKZEUG_RUN_MAIN") == "true"
+
+
 def serving_process(args):
     """False in the --debug reloader's watcher process, which never serves"""
-    return not args["--debug"] or os.environ.get("WERKZEUG_RUN_MAIN") == "true"
+    return not args["--debug"] or reloaded()
 
 
 def start_local_worker(db_path, reports_path, config):
@@ -385,6 +485,127 @@ def run(args):
     return 0 if passed else 1
 
 
+def client_command(args):
+    """login, logout, whoami and scratch: the local client. Returns the
+    exit status."""
+    from .services import client
+
+    try:
+        if args["login"]:
+            server = client.normal_server(args["--server"])
+            email = args["--email"] or input("Your work email: ").strip()
+            email = client.CentralClient(server).login(email)
+            print(f"Signed in to {server} as {email}")
+            return 0
+        central = client.CentralClient.signed_in(args["--server"])
+        if args["logout"]:
+            central.logout()
+            print(f"Signed out of {central.server}")
+            return 0
+        if args["whoami"]:
+            me = central.whoami()
+            print(f"{me['email']} on {central.server}{' (admin)' if me['admin'] else ''}")
+            return 0
+        if args["builds"]:
+            return list_builds(central)
+        return scratch(args, central)
+    except client.ClientError as e:
+        print(e)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+def scratch(args, central):
+    """Upload scripts' closures from the worktree and run them in scratch"""
+    from .services import client
+
+    root = Path(args["--root"]).resolve()
+    scripts = [
+        str(Path(s).resolve().relative_to(root)) if Path(s).is_absolute() else s
+        for s in args["SCRIPT"]
+    ]
+    files = client.upload_files(root, scripts)
+    versions = local_versions(central, dict(uut.split("=", 1) for uut in args["--uut"]))
+    environments = args["--env"] or [None]
+    variations = args["--variation"] or [None]
+    runs = []
+    for environment in environments:
+        for variation in variations:
+            runs += central.scratch(client.current_branch(root), files, scripts,
+                                    environment=environment, variation=variation,
+                                    uut_versions=versions)
+    for r in runs:
+        print(f"Queued {r['script']}{where(r)}: {r['url']}")
+    if args["--no-wait"]:
+        return 0
+    observer = ConsoleObserver()
+    outcomes = []
+    for r in runs:
+        observer.on_job(r["script"], r.get("environment"), r.get("variation"), "scratch")
+        outcome = central.follow(r["id"], lambda e: client.replay(observer, e))
+        outcomes.append(outcome)
+    print()
+    for r, outcome in zip(runs, outcomes):
+        print(f"  {outcome or 'not run':8} {r['script']}{where(r)}")
+    return 0 if outcomes and all(o == "pass" for o in outcomes) else 1
+
+
+def local_versions(central, versions):
+    """`versions` with each NAME=local replaced by the version of your
+    local build, uploaded first if it isn't yet"""
+    from .framework.uut import uut_types
+    from .services import builds, client
+
+    server = None
+    for uut, value in versions.items():
+        if value != "local":
+            continue
+        build = builds.find_local_build(uut)
+        if build is None:
+            raise client.ClientError(f"No local {uut} build: set where they land in "
+                                     f"{client.config_home() / 'client.json'}")
+        server = server or central.uuts()
+        uploaded = next((v["id"] for v in server.get(uut, [])
+                         if v["digest"] == build.digest), None)
+        if uploaded is None:
+            print(f"Uploading your {uut} build {build.id}...")
+            try:
+                uploaded = uut_types()[uut]().upload_build(build).id
+            except (RuntimeError, NotImplementedError, OSError) as e:
+                raise client.ClientError(f"Couldn't upload the build: {e}") from None
+        versions[uut] = uploaded
+    builds.remember_used(versions)
+    return versions
+
+
+def list_builds(central):
+    from .services import builds, client
+
+    folders = builds.build_folders()
+    if not folders:
+        print(f"No build folders: say where each UUT's builds land in "
+              f"{client.config_home() / 'client.json'}, e.g.\n"
+              '  {"builds": {"demo": "~/work/demo/build/out"}}')
+        return 1
+    server = central.uuts()
+    for uut, folder in sorted(folders.items()):
+        build = builds.find_local_build(uut)
+        if build is None:
+            print(f"{uut}: no build in {folder}")
+            continue
+        uploaded = next((v["id"] for v in server.get(uut, [])
+                         if v["digest"] == build.digest), None)
+        state = f"uploaded as {uploaded}" if uploaded else "not uploaded yet"
+        print(f"{uut}: {build.id} in {folder}, {state}")
+    return 0
+
+
+def where(run):
+    shown = ", ".join(x for x in (run.get("environment"), run.get("variation")) if x)
+    return f" ({shown})" if shown else ""
+
+
 def report(args):
     """report edit, export and reopen. Returns the exit status."""
     from .services.reports import export, store
@@ -422,6 +643,9 @@ def requirements(args):
     from .services.database import connect, init_db
     from .services.requirements import export, models, store
 
+    if args["import"] and args["--server"]:
+        return import_to_server(args)
+
     with closing(connect(args["--dbpath"])) as conn:
         init_db(conn)
         try:
@@ -453,6 +677,31 @@ def requirements(args):
         except (export.ExportError, models.ContextError) as e:
             print(e)
             return 1
+    return 0
+
+
+def import_to_server(args):
+    """requirements import --server: upload each export folder, zipped"""
+    import base64
+
+    from .services import client
+    from .services.requirements import export
+
+    try:
+        central = client.CentralClient.signed_in(args["--server"])
+        for folder in args["FOLDER"]:
+            if not (Path(folder) / "manifest.json").is_file():
+                print(f"{folder}: no manifest.json")
+                return 1
+            data = base64.b64encode(export.zip_folder(folder)).decode()
+            got = central.call("POST", "/requirements/import",
+                               {"zip": data, "source": Path(folder).resolve().name}).json()
+            print(f"Import {got['import']}: {folder}")
+            for label, outcome in got["outcomes"]:
+                print(f"  {label}: {outcome}")
+    except client.ClientError as e:
+        print(e)
+        return 1
     return 0
 
 

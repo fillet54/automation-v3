@@ -72,7 +72,9 @@ Where to start
    :caption: Operating
 
    operating/index
+   operating/deployment
    operating/accounts
+   operating/local-client
    operating/workers
    operating/reports
    operating/configuration-management
