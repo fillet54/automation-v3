@@ -72,6 +72,9 @@ make -C docs html
 automation-v3 server --workspace-path ./test/data/git_repos/master --docs-path docs/_build/html
 ```
 
+The docs' paragraphs use TeX line breaks, worked out in the reader's browser
+(paper-ui's `line_breaks = "live"`); there is nothing to measure or commit.
+
 ### Running scripts without a server
 
 `run` runs scripts on this machine, with no server or database, using the
