@@ -466,7 +466,7 @@ class TestJobModels(QueueTestCase):
         with self.conn:
             self.conn.execute(
                 "UPDATE workers SET last_keepalive = ? WHERE url = 'http://gone'",
-                ((datetime.utcnow() - timedelta(minutes=10)).isoformat(sep=" "),),
+                ((models.utcnow() - timedelta(minutes=10)).isoformat(sep=" "),),
             )
 
         self.assertEqual(models.reap_lost_jobs(self.conn, self.root), {"http://gone"})
@@ -879,7 +879,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.assertIn("Only for", page)
         self.assertNotIn("Skipped for", page)
         self.assertIn("High only", page)
-        self.assertIn('<div class="scoped docutils container">\n<p><em>Only for</em>', page)
+        self.assertIn('<span class="ed-variant__label">Only for</span> <code>high</code>', page)  # a variant card
         page = self.http.get(view + "&variation=low").get_data(True)
         self.assertNotIn("High only", page)  # the variant's prose and block
         self.assertNotIn("Level is high", page)
@@ -1320,7 +1320,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
     def test_requirements_page_lists_linked_scripts(self):
         page = self.http.get(f"/requirements/?workspace={self.branch}")
         self.assertEqual(page.status_code, 200)
-        self.assertIn(b"?path=BRA%2Fmodes.rst\">BRA/modes.rst</a>", page.data)
+        self.assertIn(b"?path=BRA/modes.rst\">BRA/modes.rst</a>", page.data)
         self.assertIn(b'value="R2"', page.data)
 
 

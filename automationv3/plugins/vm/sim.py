@@ -433,10 +433,6 @@ class VehicleManagerHandle:
         as the bench's pulse counter on its drive line sees it"""
         return sum(p["code"] == name(command) for p in self._read()["pulses"])
 
-    def had_event(self, kind, since):
-        return any(e["kind"] == name(kind) and e["time"] >= since
-                   for e in self._read()["events"])
-
     def safe_entry_delay(self):
         """Seconds from the SAFE request to the SAFE actions: the VM takes
         them in the frame it enters SAFE"""
@@ -542,12 +538,6 @@ class VehicleManagerHandle:
             platform.s["sun"] = False
             return True
         return self._run(discharge)
-
-    def set_sun(self, on):
-        def sun(platform):
-            platform.s["sun"] = bool(on)
-            return True
-        return self._run(sun)
 
     def overload(self, line, factor, duration_ms):
         """Draw `factor` times a line's trip limit for `duration_ms`"""
@@ -686,6 +676,31 @@ CONNECTORS = {
 for _line_name in LINES:
     for _field, _key in (("on", "on"), ("tripped", "tripped"), ("switch-ms", "switch_ms")):
         CONNECTORS[f"vm.eps.line.{_line_name}.{_field}"] = _line(_line_name, _key)
+
+
+def connector_children(path):
+    """The refs.Childs directly below a connector path ("" for the top)"""
+    from automationv3.framework.refs import Child
+    prefix = f"{path}." if path else ""
+    found = {}
+    for full, point in CONNECTORS.items():
+        if not full.startswith(prefix):
+            continue
+        name, _, rest = full[len(prefix):].partition(".")
+        if rest:
+            kind, count = found.get(name, ("branch", 0))
+            if kind == "branch":
+                found[name] = ("branch", count + 1)
+        else:
+            found[name] = ("leaf", point)
+    children = []
+    for name, (kind, what) in found.items():
+        if kind == "leaf":
+            children.append(Child(name, leaf=True,
+                                  detail="settable" if what.write_fn else "read-only"))
+        else:
+            children.append(Child(name, detail=f"{what} connector{'s' if what > 1 else ''} below"))
+    return children
 
 
 def resolve(path):
