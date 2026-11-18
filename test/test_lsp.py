@@ -17,7 +17,7 @@ from automationv3.lsp.server import Server, characters, utf16
 from automationv3.lsp.service import Service, local_names, scan
 from automationv3.services.database import connect, init_db
 from automationv3.web.app import create_app
-from .data import make_workspaces as gitutil
+from . import gitutil
 
 CORE = """\
 Core
@@ -26,7 +26,7 @@ Core
 .. rvt::
 
    (environments :sim)
-   (uut :demo)
+   (uut :lm)
    (def limit 80)
    (defn double [x] (* 2 x))
 """
@@ -113,7 +113,7 @@ class TestService(Rooted):
     def test_completion_before_the_closure_is_read(self):
         self.service.texts["BRA/tc.rst"] = SCRIPT + "   (Verify "
         found = {i.label: i for i in self.service.complete("BRA/tc.rst", 13, 11)}
-        self.assertEqual(found["demo"].detail, "UUT handle")  # as core.rst declares it
+        self.assertEqual(found["lm"].detail, "UUT handle")  # as core.rst declares it
         self.assertEqual(found["target"].detail, "def in here")
 
     def test_an_open_core_stands_in_for_the_one_on_disk(self):
@@ -140,11 +140,11 @@ class TestService(Rooted):
 
     def test_completion_offers_what_a_block_can_use(self):
         found = self.complete(SCRIPT + "   (Verify ", 13, 11)
-        for name in ("target", "limit", "double", "demo", "+"):
+        for name in ("target", "limit", "double", "lm", "+"):
             self.assertIn(name, found)
         self.assertEqual(found["double"].detail, "[x] in core.rst")
         self.assertEqual(found["target"].detail, "def in here")
-        self.assertEqual(found["demo"].detail, "UUT handle")
+        self.assertEqual(found["lm"].detail, "UUT handle")
         self.assertNotIn("Verify", found)  # not where an argument goes
 
     def test_blocks_complete_where_a_call_starts(self):
@@ -251,12 +251,12 @@ class TestWhatNamesAre(Rooted):
         self.assertIsNone(self.hover("Refs", 0))
 
     def test_handles_and_variation_values(self):
-        text = REFS + "   (variations \"speed\" [\"slow\" [1] \"fast\" [9]])\n   (Verify speed > 0)\n   (.mode demo)\n"
+        text = REFS + "   (variations \"speed\" [\"slow\" [1] \"fast\" [9]])\n   (Verify speed > 0)\n   (.mission lm)\n"
         self.service.texts["BRA/tc.rst"] = text
         self.lines = text.splitlines()
         self.service.problems()
         self.assertIn("- slow: `1`\n- fast: `9`", self.hover("speed >"))
-        self.assertIn("handle of the UUT", self.hover("demo)"))
+        self.assertIn("handle of the UUT", self.hover("lm)"))
 
     def test_requirements(self):
         self.assertEqual(self.hover("R-1"), "**R-1** (SRS)\n\nThe brakes shall *hold*.")
@@ -296,25 +296,25 @@ Paths
 .. rvt::
    :definitions:
 
-   (def vm (connector "vm"))
-   (def eps vm.eps)
-   (def bad (connector "vm.epz"))
-   (def lines (group eps.line.bus-computer eps.line.receivers))
+   (def ship (connector "lm"))
+   (def eps ship.eps)
+   (def bad (connector "lm.epz"))
+   (def faults (group ship.bench.battery.1 ship.bench.battery.2))
 
 .. rvt::
 
-   (Verify eps.soc > 0)
-   (Verify eps.sco > 0)
-   (Verify lines.on = true)
-   (Verify lines.of = true)
+   (Verify eps.amps > 0)
+   (Verify eps.amsp > 0)
+   (Verify faults.fault = true)
+   (Verify faults.of = true)
    (defn f [eps] eps.whatever)
    (Verify bad.soc > 0)
 """
 
 
 class TestRefPaths(Rooted):
-    """With the Vehicle Manager's connectors, whose kind of ref says
-    what is below a path"""
+    """With the lunar module's connectors, whose kind of ref says what
+    is below a path"""
 
     def setUp(self):
         super().setUp()
@@ -324,22 +324,22 @@ class TestRefPaths(Rooted):
 
     def test_the_hook(self):
         from automationv3.framework.refs import Ref
-        from automationv3.plugins.vm.blocks import Connector
+        from automationv3.plugins.apollo.blocks import Connector
         self.assertIsNone(Ref.children("a.b"))
-        self.assertEqual([c.name for c in Connector.children("")], ["vm"])
-        soc = next(c for c in Connector.children("vm.eps") if c.name == "soc")
-        self.assertEqual((soc.leaf, soc.detail), (True, "read-only"))
-        self.assertEqual(Connector.children("vm.nope"), [])
+        self.assertEqual([c.name for c in Connector.children("")], ["lm"])
+        amps = next(c for c in Connector.children("lm.eps") if c.name == "amps")
+        self.assertEqual((amps.leaf, amps.detail), (True, "read-only"))
+        self.assertEqual(Connector.children("lm.nope"), [])
 
     def test_paths_that_dont_exist(self):
         found = [(p.line, p.col, p.end_col, p.message.split(";")[0])
                  for p in self.service.problems()["BRA/tc.rst"]]
         self.assertEqual(found, [
-            (8, 12, 32, "no epz below Connector vm (there: obc, mode, eps, tc, fdir, bench)"),
-            (14, 11, 18, "no sco below Connector vm.eps (there: soc, charge-current, "
-                         "max-charge-current, shed, line)"),
-            (16, 11, 19, "eps.line.bus-computer: no of below Connector vm.eps.line.bus-computer "
-                         "(there: on, tripped, switch-ms)"),
+            (8, 12, 32, "no epz below Connector lm (there: time, lgc, dsky, nav, lr, truth, "
+                        "deca, engine, staged, prop, cwea, eps, ...)"),
+            (14, 11, 19, "no amsp below Connector lm.eps (there: bus-volts, amps, ah, battery)"),
+            (16, 11, 20, "ship.bench.battery.1: no of below Connector lm.bench.battery.1 "
+                         "(there: fault)"),
         ])  # not eps.whatever (eps is a parameter there), nor bad.soc (bad is reported where it's made)
         self.assertTrue(all(p.severity == "warning" for p in self.service.problems()["BRA/tc.rst"]))
 
@@ -347,18 +347,19 @@ class TestRefPaths(Rooted):
         return [(i.label, i.detail, i.start) for i in self.service.complete("BRA/tc.rst", line, len(before))]
 
     def test_completing_paths(self):
-        self.assertEqual(self.complete(13, "   (Verify eps.s")[:2],
-                         [("eps.soc", "read-only", 11), ("eps.charge-current", "read-only", 11)])
-        self.assertEqual(self.complete(15, "   (Verify lines.")[0], ("lines.on", "settable", 11))
+        self.assertEqual(self.complete(13, "   (Verify eps.a")[:2],
+                         [("eps.bus-volts", "read-only", 11), ("eps.amps", "read-only", 11)])
+        self.assertEqual(self.complete(15, "   (Verify faults.")[0], ("faults.fault", "settable", 11))
         self.assertNotIn("eps.whatever", [l for l, _, _ in self.complete(17, "   (defn f [eps] eps.")])
-        self.service.texts["BRA/tc.rst"] = PATHS + '   (def x (connector "vm.e'
-        self.assertEqual(self.complete(19, '   (def x (connector "vm.e')[2], ("vm.eps", "28 connectors below", 22))
+        self.service.texts["BRA/tc.rst"] = PATHS + '   (def x (connector "lm.e'
+        found = self.complete(19, '   (def x (connector "lm.e')
+        self.assertIn(("lm.eps", "8 connectors below", 22), found)
 
     def test_hovering_paths(self):
         hover = self.service.hover("BRA/tc.rst", 13, 14)[0]
-        self.assertEqual(hover, "`eps.soc` is a Connector ref `vm.eps.soc`.\n\nread-only.")
-        self.assertIn("no sco below Connector vm.eps", self.service.hover("BRA/tc.rst", 14, 14)[0])
-        self.assertIn("- eps.line.receivers: settable.", self.service.hover("BRA/tc.rst", 15, 14)[0])
+        self.assertEqual(hover, "`eps.amps` is a Connector ref `lm.eps.amps`.\n\nread-only.")
+        self.assertIn("no amsp below Connector lm.eps", self.service.hover("BRA/tc.rst", 14, 14)[0])
+        self.assertIn("- ship.bench.battery.2: settable.", self.service.hover("BRA/tc.rst", 15, 14)[0])
 
     def test_paths_complete_over_the_protocol(self):
         server = Server(self.root)
@@ -367,8 +368,8 @@ class TestRefPaths(Rooted):
         server.handle(notify("textDocument/didOpen", textDocument={"uri": uri, "text": PATHS}))
         (answer,) = server.handle(request(2, "textDocument/completion", textDocument={"uri": uri},
                                           position={"line": 13, "character": 16}))
-        soc = next(i for i in answer["result"]["items"] if i["label"] == "eps.soc")
-        self.assertEqual(soc["textEdit"], {"newText": "eps.soc", "range": {
+        soc = next(i for i in answer["result"]["items"] if i["label"] == "eps.amps")
+        self.assertEqual(soc["textEdit"], {"newText": "eps.amps", "range": {
             "start": {"line": 13, "character": 11}, "end": {"line": 13, "character": 16}}})
         self.assertEqual(soc["kind"], 10)
 
