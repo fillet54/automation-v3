@@ -13,7 +13,7 @@
 (function () {
   "use strict";
 
-  var root, ws, base, editable;
+  var root, ws, base, editable, consoleOn;
   var tabs = [];      // paths, in tab order
   var active = null;  // the active tab's path
   var states = {};    // path -> {pane, loaded, dirty, conflict, baseHash, count, undo, redo, saved}
@@ -368,6 +368,15 @@
     grip.dataset.edGrip = "";
     grip.title = "Drag to move";
     grip.setAttribute("aria-label", "Drag to move");
+    if (consoleOn && card._card && card._card.kind === "rvt") {
+      var play = el("button", "ed-gutter__btn ed-play", "▶");
+      play.type = "button";
+      play.dataset.edPlay = "";
+      play.title = "Run this block in the console";
+      play.setAttribute("aria-label", "Run this block in the console");
+      gutter.appendChild(play);
+      gutter.classList.add("has-play");
+    }
     gutter.appendChild(menu);
     gutter.appendChild(grip);
     card.insertBefore(gutter, card.firstChild);
@@ -740,11 +749,11 @@
 
   // Editing a card
 
-  function foot(edit) {
+  function foot(edit, rvt) {
     var row = el("div", "ed-card__foot");
     row.appendChild(button("Done", "done", "ui-btn--primary"));
     row.appendChild(button("Cancel", "cancel"));
-    row.appendChild(el("span", "ui-muted", "Esc or Ctrl+Enter when done"));
+    row.appendChild(el("span", "ui-muted", "Esc or Ctrl+Enter when done" + (consoleOn && rvt ? "; Shift+Enter runs the form at the cursor" : "")));
     edit.appendChild(row);
     return row;
   }
@@ -762,7 +771,7 @@
     if (rvt && data.title) edit.appendChild(el("div", "ed-card__title", data.title));
     var holder = el("div", "ed-cm");
     edit.appendChild(holder);
-    var bottom = foot(edit);
+    var bottom = foot(edit, rvt);
     card.appendChild(edit);
     card.classList.add("is-editing");
     function done() { closeCard(card, true); return true; }
@@ -774,7 +783,8 @@
       text: rvt ? data.code || "" : data.text || "",
       language: rvt ? "rvt" : null,
       placeholder: rvt ? "(Verify ...)" : "Text, as reStructuredText",
-      keys: [{ key: "Mod-Enter", run: done }, { key: "Escape", run: done }],
+      keys: [{ key: "Mod-Enter", run: done }, { key: "Escape", run: done }]
+        .concat(rvt && consoleOn ? [{ key: "Shift-Enter", run: function (v) { return runAtCursor(card, v); } }] : []),
       extensions: [window.CM.autocompletion({ override: [completions(card)] }), window.CM.hoverTooltip(hovers(card))],
       onMove: rvt ? function (moved) { clearTimeout(signing); signing = setTimeout(function () { sign(card, moved, signature); }, 150); } : null,
       onChange: function () {  // the language server checks what is typed, once typing pauses
@@ -853,6 +863,7 @@
     finish(card);
     if (empty) { touch(card); card.remove(); dirty(path); return Promise.resolve(); }
     card._card = next;
+    delete card.dataset.edRan;
     touch(card);
     dirty(path);
     return redraw(card);
@@ -1521,6 +1532,9 @@
     }
     var opener = target.closest("[data-ed-menu]");
     if (opener) { openMenu(opener.closest(".ed-card")); return; }
+    var play = target.closest("[data-ed-play]");
+    if (play) { closeMenu(); runCard(play.closest(".ed-card")); return; }
+    if (target.closest("[data-ed-console]")) { consoleOpenPanel(); return; }
     closeMenu();
     var row = target.closest(".ui-tree__row--file[data-open]");
     if (row) { open(row.dataset.open); return; }
@@ -1599,12 +1613,631 @@
     else if ((key === "z" && event.shiftKey) || key === "y") { event.preventDefault(); undo(active, true); }
   }
 
+
+  // The console (web/console.py): a kernel on this machine, kept between
+  // commands. A card's ▶ runs the card; Shift+Enter in a card's editor runs
+  // the form at the cursor, or the selection; the prompt runs what is typed.
+  //
+  // While it is open the page is a workbench: full width and window high,
+  // the cards above and the console below, split by a handle. The console
+  // has the transcript and the prompt, and a side pane with the history of
+  // what was run (kept in this browser, per workspace) and the names in the
+  // console's scope. The transcript is the kernel's: the page asks for the
+  // lines after the last it has while the kernel is busy.
+
+  var con = null;  // the panel's parts and state, once it is made
+  var HISTORY_KEPT = 200;
+
+  function consoleBase() { return base + "/console"; }
+  function stored(key, fallback) {
+    try { var v = localStorage.getItem("ed-console:" + key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; }
+  }
+  function store(key, value) {
+    try { localStorage.setItem("ed-console:" + key, JSON.stringify(value)); } catch (e) { /* this page only */ }
+  }
+
+  function consoleStart() {
+    fetch(consoleBase()).then(function (r) { return r.ok ? r.json() : null; }).then(function (found) {
+      if (found && found.state && found.state.workspace === ws) {
+        consolePanel();
+        consoleState(found.state);
+        consoleShow(stored("open", true));
+        consolePoll(true);
+      }
+    }).catch(function () { /* no console now */ });
+    window.addEventListener("focus", function () { if (con && con.state) consolePoll(true); });
+  }
+
+  function conButton(label, name, title, cls) {
+    var b = el("button", "ui-btn ui-btn--sm " + (cls || "ui-btn--ghost"), label);
+    b.type = "button";
+    b.dataset.con = name;
+    if (title) b.title = title;
+    return b;
+  }
+
+  function consolePanel() {
+    if (con) return con;
+    var panel = el("section", "ed-console");
+    panel.setAttribute("aria-label", "Console");
+    var grip = el("div", "ed-console__grip");
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "horizontal");
+    grip.title = "Drag to give the console more or less of the window";
+    var head = el("header", "ed-console__head");
+    var toggle = el("button", "ed-console__toggle", "Console");
+    toggle.type = "button";
+    toggle.dataset.con = "toggle";
+    toggle.setAttribute("aria-expanded", "true");
+    var what = el("span", "ed-console__what ui-mono");
+    var status = el("span", "ed-console__status");
+    status.setAttribute("aria-live", "polite");
+    var held = el("span", "ed-console__held");
+    var tools = el("span", "ed-console__tools");
+    tools.appendChild(conButton("Stop", "stop", "Stop the command running, and drop the ones waiting"));
+    tools.appendChild(conButton("Reset", "reset", "Release what is held and load the definitions again; the UUT is left as it is"));
+    tools.appendChild(conButton("Restart", "restart", "Reset, and start the UUT fresh"));
+    tools.appendChild(conButton("Clear", "clear", "Empty the transcript"));
+    tools.appendChild(conButton("Close", "close", "Close the console: what is held is released, and the local worker takes jobs again"));
+    [toggle, what, status, held, tools].forEach(function (x) { head.appendChild(x); });
+
+    var main = el("div", "ed-console__main");
+    var body = el("div", "ed-console__body");
+    var opening = el("div", "ed-console__opening");
+    opening.hidden = true;
+    var scroll = el("div", "ed-console__scroll");
+    var list = el("ol", "ed-console__lines");
+    scroll.appendChild(list);
+    var prompt = el("div", "ed-console__prompt");
+    prompt.appendChild(el("span", "ed-console__mark", "»"));
+    var holder = el("div", "ed-console__input");
+    prompt.appendChild(holder);
+    body.appendChild(opening);
+    body.appendChild(scroll);
+    body.appendChild(prompt);
+
+    var vgrip = el("div", "ed-console__vgrip");
+    vgrip.setAttribute("role", "separator");
+    vgrip.setAttribute("aria-orientation", "vertical");
+    vgrip.title = "Drag to resize the side pane";
+    var side = el("aside", "ed-console__side");
+    var tabs = el("div", "ed-console__tabs");
+    tabs.setAttribute("role", "tablist");
+    [["History", "history"], ["Names", "names"]].forEach(function (t) {
+      var b = el("button", "ed-console__tab", t[0]);
+      b.type = "button";
+      b.dataset.conTab = t[1];
+      b.setAttribute("role", "tab");
+      tabs.appendChild(b);
+    });
+    var history = el("div", "ed-console__pane ed-history");
+    var historyHead = el("div", "ed-console__pane-head");
+    historyHead.appendChild(el("span", "ui-muted", "Kept in this browser"));
+    historyHead.appendChild(conButton("Clear history", "clear-history", "Forget what was run here"));
+    var historyList = el("ol", "ed-history__list");
+    history.appendChild(historyHead);
+    history.appendChild(historyList);
+    var names = el("div", "ed-console__pane ed-names");
+    var namesHead = el("div", "ed-console__pane-head");
+    var filter = el("input", "ui-input ui-input--sm ed-names__filter");
+    filter.type = "search";
+    filter.placeholder = "Filter names";
+    filter.setAttribute("aria-label", "Filter names");
+    namesHead.appendChild(filter);
+    var namesList = el("div", "ed-names__list");
+    names.appendChild(namesHead);
+    names.appendChild(namesList);
+    side.appendChild(tabs);
+    side.appendChild(history);
+    side.appendChild(names);
+    main.appendChild(body);
+    main.appendChild(vgrip);
+    main.appendChild(side);
+
+    panel.appendChild(grip);
+    panel.appendChild(head);
+    panel.appendChild(main);
+    root.appendChild(panel);
+    main.style.height = stored("height", 300) + "px";
+    side.style.width = stored("side", 340) + "px";
+    con = { panel: panel, head: head, main: main, body: body, scroll: scroll, list: list, what: what,
+            status: status, held: held, tools: tools, opening: opening, toggle: toggle,
+            side: side, historyList: historyList, namesList: namesList, filter: filter,
+            state: null, last: 0, cards: {}, entries: {}, polling: null, at: -1, names: [],
+            history: stored("history:" + ws, []).filter(function (h) { return h && h.payload; }) };
+    con.input = window.CM.editor(holder, {
+      language: "rvt", placeholder: "A form to run: Enter runs it, Shift+Enter starts a new line, Up goes back",
+      keys: [
+        { key: "Enter", run: function (view) { promptRun(view); return true; } },
+        { key: "Shift-Enter", run: function (view) { view.dispatch(view.state.replaceSelection("\n")); return true; } },
+        { key: "ArrowUp", run: function (view) { return promptHistory(view, -1); } },
+        { key: "ArrowDown", run: function (view) { return promptHistory(view, 1); } },
+      ],
+    });
+    panel.addEventListener("click", consoleClick);
+    grip.addEventListener("pointerdown", function (event) { dragSize(event, "height"); });
+    vgrip.addEventListener("pointerdown", function (event) { dragSize(event, "side"); });
+    filter.addEventListener("input", drawNames);
+    sideTab(stored("tab", "history"));
+    drawHistory();
+    return con;
+  }
+
+  function consoleShow(open) {
+    con.panel.hidden = false;
+    con.main.hidden = !open;
+    con.toggle.setAttribute("aria-expanded", String(open));
+    document.documentElement.classList.add("ed-workbench");
+    store("open", open);
+    if (open) con.scroll.scrollTop = con.scroll.scrollHeight;
+  }
+
+  // Drag the split between the cards and the console, or between the
+  // transcript and the side pane
+  function dragSize(event, which) {
+    event.preventDefault();
+    var startX = event.clientX, startY = event.clientY;
+    var startH = con.main.offsetHeight, startW = con.side.offsetWidth;
+    document.documentElement.classList.add("ed-resizing");
+    function move(e) {
+      if (which === "height") {
+        if (con.main.hidden) consoleShow(true);
+        var h = Math.max(80, Math.min(window.innerHeight * 0.8, startH + startY - e.clientY));
+        con.main.style.height = h + "px";
+      } else {
+        var w = Math.max(200, Math.min(con.main.offsetWidth * 0.6, startW + startX - e.clientX));
+        con.side.style.width = w + "px";
+      }
+    }
+    function up() {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      document.documentElement.classList.remove("ed-resizing");
+      if (which === "height") store("height", con.main.offsetHeight);
+      else store("side", con.side.offsetWidth);
+    }
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+  }
+
+  function sideTab(name) {
+    all("[data-con-tab]", con.side).forEach(function (b) {
+      var on = b.dataset.conTab === name;
+      b.setAttribute("aria-selected", String(on));
+    });
+    $(".ed-history", con.side).hidden = name !== "history";
+    $(".ed-names", con.side).hidden = name !== "names";
+    store("tab", name);
+    if (name === "names") fetchNames();
+  }
+
+  function consoleClick(event) {
+    var target = event.target;
+    var tab = target.closest("[data-con-tab]");
+    if (tab) { sideTab(tab.dataset.conTab); return; }
+    var hist = target.closest("[data-hist]");
+    if (hist) { historyAct(hist.dataset.hist, hist.closest(".ed-hist")._entry); return; }
+    var name = target.closest(".ed-name");
+    if (name) { insertInPrompt(name.dataset.name); return; }
+    var which = target.closest("[data-con]");
+    if (which) {
+      var act = which.dataset.con;
+      if (act === "toggle") { consoleShow(con.main.hidden); return; }
+      if (act === "clear-history") { con.history = []; store("history:" + ws, []); drawHistory(); return; }
+      if (act === "clear") con.list.textContent = "";
+      consoleControl(act);
+      return;
+    }
+    var line = target.closest(".ed-cl");
+    if (!line) return;
+    if (line._more) { line.textContent = ""; line.appendChild(document.createTextNode(line._more)); line._more = null; return; }
+    var card = line._card;
+    if (card && card.isConnected) jumpTo(card, line._at || null);
+  }
+
+  function consoleControl(name) {
+    return post(consoleBase() + "/" + name, {}).then(function (r) {
+      return r.json().then(function (found) {
+        if (!r.ok) { consoleSay(found.error || "The console couldn't " + name); return; }
+        if (name === "close") { consoleClosed(); return; }
+        consoleState(found.state);
+        consolePoll(true);
+      });
+    });
+  }
+
+  function consoleClosed() {
+    con.state = null;
+    con.list.textContent = "";
+    con.last = 0;
+    con.names = [];
+    drawNames();
+    con.panel.hidden = true;
+    document.documentElement.classList.remove("ed-workbench");
+    all("[data-ed-ran]").forEach(function (card) { delete card.dataset.edRan; });
+    all("[data-ed-running]").forEach(function (card) { delete card.dataset.edRunning; });
+  }
+
+  function consoleSay(text) {
+    var line = el("li", "ed-cl ed-cl--fail", text);
+    con.list.appendChild(line);
+    con.scroll.scrollTop = con.scroll.scrollHeight;
+  }
+
+  // The header, from the kernel's state
+  function consoleState(state) {
+    var was = con.state;
+    con.state = state;
+    if (!state) { con.what.textContent = ""; con.status.textContent = "closed"; return; }
+    var versions = Object.keys(state.versions || {}).map(function (k) { return k + " " + state.versions[k]; });
+    con.what.textContent = [state.script, state.environment].concat(versions)
+      .concat(state.variation ? [state.variation] : []).concat(state.start ? [state.start] : []).join(" · ");
+    var status = state.problem ? "can't load: " + state.problem
+      : state.busy ? "running" + (state.running ? " " + state.running : "") + (state.queued ? " (+" + state.queued + " waiting)" : "")
+      : "idle";
+    if (state.abandoned) status += " · " + state.abandoned + " left running in the background";
+    con.status.textContent = status;
+    con.status.classList.toggle("is-busy", !!state.busy);
+    con.held.textContent = "";
+    if (state.held && state.held.length) {
+      var held = conButton(state.held.length + " held · Release all", "release", state.held.join("\n"));
+      held.classList.add("ed-console__held-btn");
+      con.held.appendChild(held);
+    }
+    $("[data-con=stop]", con.tools).disabled = !state.busy;
+    var changed = false;
+    Object.keys(state.outcomes || {}).forEach(function (id) {
+      var outcome = state.outcomes[id], card = con.cards[id], entry = con.entries[id];
+      if (card && card.isConnected) { card.dataset.edRan = outcome; delete card.dataset.edRunning; }
+      if (entry && entry.outcome !== outcome) { entry.outcome = outcome; changed = true; }
+    });
+    if (changed) { saveHistory(); drawHistory(); }
+    if (was && was.busy && !state.busy) fetchNames();  // a command ended: names may have changed
+  }
+
+  // Ask for new lines; keep asking while the kernel is busy
+  function consolePoll(now) {
+    if (!con || con.polling) return;
+    con.polling = setTimeout(function () {
+      fetch(consoleBase() + "/lines?since=" + con.last).then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (found) {
+          con.polling = null;
+          if (!found || !found.state || found.state.workspace !== ws) {
+            if (found && !found.state && con.state) consoleClosed();
+            return;
+          }
+          found.lines.forEach(drawLine);
+          consoleState(found.state);
+          if (found.state.busy) consolePoll();
+          else if (!con.names.length) fetchNames();
+        })
+        .catch(function () { con.polling = null; });
+    }, now ? 0 : 300);
+  }
+
+  function drawLine(line) {
+    con.last = Math.max(con.last, line.n);
+    var item = el("li", "ed-cl ed-cl--" + line.kind);
+    if (line.depth) item.style.paddingLeft = (26 + 14 * line.depth) + "px";
+    var card = con.cards[line.command];
+    if (line.kind === "error") {
+      var details = el("details");
+      details.appendChild(el("summary", null, "Traceback"));
+      details.appendChild(el("pre", "ed-cl__pre", line.text));
+      item.appendChild(details);
+    } else if (line.kind === "file" && line.file) {
+      var link = el("a", null, "📎 " + line.text);
+      link.href = consoleBase() + "/files/" + encodeURIComponent(line.file);
+      link.target = "_blank";
+      link.rel = "noopener";
+      item.appendChild(link);
+    } else {
+      item.textContent = line.text;
+      if (line.duration && line.kind === "step") item.appendChild(el("span", "ed-cl__time", " " + line.duration + "s"));
+      if (line.at_text) item.appendChild(el("span", "ed-cl__time", " " + line.at_text));
+    }
+    if (line.more) { item._more = line.text + "\n" + line.more; item.classList.add("is-more"); item.title = "Show the rest"; }
+    if (card && (line.kind === "command" || line.at)) {
+      item._card = card;
+      item._at = line.at || null;
+      item.classList.add("is-link");
+      item.title = line.at ? "Go to line " + (line.at.line + 1) + " of the block" : "Go to the block";
+    }
+    var follow = con.scroll.scrollTop + con.scroll.clientHeight >= con.scroll.scrollHeight - 8;
+    con.list.appendChild(item);
+    while (con.list.children.length > 2000) con.list.removeChild(con.list.firstChild);
+    if (follow) con.scroll.scrollTop = con.scroll.scrollHeight;
+  }
+
+  // Put the cursor on a line of a card
+  function jumpTo(card, at) {
+    if (card._card.kind !== "rvt") return;
+    if (!card._edit) openCard(card);
+    card.scrollIntoView({ block: "center" });
+    if (!at || !card._edit) return;
+    var view = card._edit.view, doc = view.state.doc;
+    var line = doc.line(Math.min(Math.max(at.line + 1, 1), doc.lines));
+    view.dispatch({ selection: { anchor: Math.min(line.from + (at.character || 0), line.to) }, scrollIntoView: true });
+    view.focus();
+  }
+
+  // The variations a card is for: its own, and each variant's it is in
+  function scopesOf(card) {
+    var scopes = [];
+    for (var at = card; at; at = at.parentNode && at.parentNode.closest(".ed-card--variant")) {
+      if (at._card && (at._card.variations || []).length) scopes.push(at._card.variations);
+    }
+    return scopes;
+  }
+
+  function runCard(card) {
+    var data = dataOf(card, false);
+    consoleRun({ kind: "card", code: data.code || "", title: data.title || null,
+                 definitions: !!data.definitions, table: !!data.table, variations: scopesOf(card) }, card);
+  }
+
+  // Shift+Enter in a card's editor: the selection, or the form at the cursor
+  // (in a table card, with its first row's symbols bound)
+  function runAtCursor(card, view) {
+    var sel = view.state.selection.main, doc = view.state.doc;
+    var table = card._card.table ? doc.toString() : null;
+    if (!sel.empty) {
+      var line = doc.lineAt(sel.from);
+      consoleRun({ kind: "forms", text: doc.sliceString(sel.from, sel.to), line: line.number - 1,
+                   character: sel.from - line.from, variations: scopesOf(card), table: table }, card);
+    } else {
+      var here = doc.lineAt(sel.head);
+      consoleRun({ kind: "form", code: doc.toString(), line: here.number - 1, character: sel.head - here.from,
+                   variations: scopesOf(card), table: table }, card);
+    }
+    return true;
+  }
+
+  function promptRun(view) {
+    var text = view.state.doc.toString();
+    if (!text.trim()) return;
+    con.at = -1;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+    consoleRun({ kind: "forms", text: text }, null);
+  }
+
+  function setPrompt(text) {
+    var view = con.input;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length } });
+    view.focus();
+  }
+
+  function insertInPrompt(text) {
+    var view = con.input;
+    view.dispatch(view.state.replaceSelection(text));
+    view.focus();
+  }
+
+  // Up and Down in the prompt: back through the forms run, newest first
+  function promptHistory(view, step) {
+    var doc = view.state.doc, head = view.state.selection.main.head;
+    if (step < 0 && doc.lineAt(head).number !== 1) return false;
+    if (step > 0 && doc.lineAt(head).number !== doc.lines) return false;
+    var texts = con.history.filter(function (h) { return h.payload.kind === "forms"; })
+      .map(function (h) { return h.payload.text; });
+    if (!texts.length) return false;
+    var at = con.at < 0 ? texts.length : con.at;
+    at = Math.max(0, Math.min(texts.length, at + step));
+    con.at = at === texts.length ? -1 : at;
+    var text = con.at < 0 ? "" : texts[at];
+    view.dispatch({ changes: { from: 0, to: doc.length, insert: text }, selection: { anchor: text.length } });
+    return true;
+  }
+
+  // History: what was run, as it was run, to run again
+
+  function saveHistory() { store("history:" + ws, con.history.slice(-HISTORY_KEPT)); }
+
+  function firstLine(text) {
+    var line = String(text || "").trim().split("\n")[0];
+    return line.length > 90 ? line.slice(0, 89) + "…" : line;
+  }
+
+  function rememberRun(payload, card, label) {
+    var entry = { at: Date.now(), payload: payload, path: active, label: label, outcome: null };
+    con.history.push(entry);
+    if (con.history.length > HISTORY_KEPT) con.history.splice(0, con.history.length - HISTORY_KEPT);
+    saveHistory();
+    drawHistory();
+    return entry;
+  }
+
+  function labelOf(payload) {
+    var pre = payload.kind === "card" && /^\s*\(Precondition\s+"((?:[^"\\]|\\.)*)"/.exec(payload.code || "");
+    if (payload.kind === "card") return "▶ " + (payload.title || (pre ? "Precondition: " + pre[1] : firstLine(payload.code)) || "(empty)");
+    if (payload.kind === "form") return firstLine(payload.code.split("\n")[payload.line] || "");
+    return firstLine(payload.text);
+  }
+
+  function drawHistory() {
+    if (!con) return;
+    var list = con.historyList;
+    list.textContent = "";
+    if (!con.history.length) {
+      list.appendChild(el("li", "ed-history__empty ui-muted", "What you run in the console shows here, to run again."));
+      return;
+    }
+    con.history.slice().reverse().forEach(function (entry) {
+      var item = el("li", "ed-hist");
+      item._entry = entry;
+      var dot = el("span", "ed-hist__dot");
+      dot.dataset.outcome = entry.outcome || "";
+      dot.title = entry.outcome || "not finished";
+      item.appendChild(dot);
+      var label = el("span", "ed-hist__label", entry.label);
+      label.title = (entry.payload.kind === "card" ? entry.payload.code : entry.payload.text || entry.label) +
+        (entry.path ? "\n\nfrom " + entry.path : "");
+      item.appendChild(label);
+      var when = new Date(entry.at);
+      item.appendChild(el("span", "ed-hist__time", String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0")));
+      var again = el("button", "ed-hist__btn", "▶");
+      again.type = "button";
+      again.dataset.hist = "run";
+      again.title = "Run it again, as it was";
+      var edit = el("button", "ed-hist__btn", "✎");
+      edit.type = "button";
+      edit.dataset.hist = "edit";
+      edit.title = "Put it in the prompt, to change it first";
+      item.appendChild(again);
+      item.appendChild(edit);
+      list.appendChild(item);
+    });
+  }
+
+  function historyAct(action, entry) {
+    if (!entry) return;
+    if (action === "edit") { setPrompt(entry.payload.kind === "card" ? entry.payload.code : entry.payload.text); return; }
+    consoleRun(entry.payload, null, entry.label);
+  }
+
+  // Names: what the console's scope holds
+
+  function fetchNames() {
+    if (!con || !con.state || $(".ed-names", con.side).hidden) return;
+    fetch(consoleBase() + "/names").then(function (r) { return r.ok ? r.json() : { names: [] }; })
+      .then(function (found) { con.names = found.names || []; drawNames(); })
+      .catch(function () { /* next time */ });
+  }
+
+  var SOURCES = { uut: "UUTs", variation: "Variation", console: "Defined in the console" };
+
+  function drawNames() {
+    if (!con) return;
+    var list = con.namesList, filter = con.filter.value.trim().toLowerCase();
+    list.textContent = "";
+    var shown = con.names.filter(function (n) { return !filter || n.name.toLowerCase().indexOf(filter) >= 0; });
+    if (!shown.length) {
+      list.appendChild(el("p", "ed-history__empty ui-muted", con.state ? (filter ? "No name matches." : "Nothing yet.") : "Start the console to see its names."));
+      return;
+    }
+    var group = null;
+    shown.forEach(function (n) {
+      if (n.source !== group) {
+        group = n.source;
+        list.appendChild(el("div", "ed-names__group", SOURCES[group] || group));
+      }
+      var row = el("div", "ed-name");
+      row.dataset.name = n.name;
+      row.title = "Put " + n.name + " in the prompt\n" + n.value;
+      row.appendChild(el("span", "ed-name__name", n.name));
+      row.appendChild(el("span", "ed-name__kind", n.kind));
+      row.appendChild(el("span", "ed-name__value", n.value));
+      list.appendChild(row);
+    });
+  }
+
+  // Run something: open the console first if it isn't
+  function consoleRun(payload, card, label) {
+    consolePanel();
+    consoleShow(true);
+    if (!con.state || con.state.workspace !== ws) { con.waiting = { payload: payload, card: card, label: label }; consoleChoose(); return; }
+    post(consoleBase() + "/run", payload).then(function (r) {
+      return r.json().then(function (found) {
+        if (!r.ok) { consoleSay(found.error || "Couldn't run it"); return; }
+        var kept = payload;
+        if (found.ran) {  // the form the server found at the cursor: kept as text, to run again
+          kept = { kind: "forms", text: found.ran.text, line: found.ran.line, character: found.ran.character,
+                   variations: payload.variations, table: payload.table };
+        }
+        con.entries[found.command] = rememberRun(kept, card, label || labelOf(kept));
+        if (card) { con.cards[found.command] = card; delete card.dataset.edRan; card.dataset.edRunning = ""; }
+        consoleState(found.state);
+        consolePoll(true);
+      });
+    }).catch(function () { consoleSay("The server can't be reached"); });
+  }
+
+  // The choices to open the console with, for the active tab's script
+  function consoleChoose() {
+    var box = con.opening;
+    box.hidden = false;
+    box.textContent = "";
+    if (!active) { box.appendChild(el("p", "ui-muted", "Open a script to start the console on it.")); return; }
+    box.appendChild(el("p", "ui-muted", "Loading the choices for " + active + "…"));
+    fetch(consoleBase() + "?path=" + encodeURIComponent(active)).then(function (r) { return r.json(); }).then(function (found) {
+      box.textContent = "";
+      var state = found.state;
+      if (state && state.workspace !== ws) {
+        box.appendChild(el("p", null, "The console is open on " + state.workspace + ". Close it there to open it here."));
+        return;
+      }
+      var choices = found.choices || {};
+      if (choices.error) { box.appendChild(el("p", "ed-cl--fail", choices.error)); return; }
+      var form = el("form", "ed-console__form");
+      form.appendChild(el("strong", null, "Start the console on " + active));
+      function pick(label, name, options, selected) {
+        if (!options.length) return;
+        var field = el("label", "ed-console__field");
+        field.appendChild(el("span", "ui-muted", label));
+        var select = el("select", "ui-select ui-select--sm");
+        select.name = name;
+        options.forEach(function (o) { var opt = el("option", null, o); opt.value = o; if (o === selected) opt.selected = true; select.appendChild(opt); });
+        field.appendChild(select);
+        form.appendChild(field);
+      }
+      var d = choices.defaults || {};
+      pick("Environment", "environment", choices.environments || [], d.environment);
+      Object.keys(choices.versions || {}).forEach(function (uut) {
+        pick(uut, "version-" + uut, choices.versions[uut].slice().reverse(), (d.versions || {})[uut]);
+      });
+      pick("Variation", "variation", choices.variations || [], d.variation);
+      var go = el("button", "ui-btn ui-btn--sm ui-btn--primary", "Start");
+      go.type = "submit";
+      var cancel = el("button", "ui-btn ui-btn--sm ui-btn--ghost", "Cancel");
+      cancel.type = "button";
+      cancel.addEventListener("click", function () { box.hidden = true; con.waiting = null; if (!con.state) consoleClosed(); });
+      form.appendChild(go);
+      form.appendChild(cancel);
+      form.addEventListener("submit", function (event) { event.preventDefault(); consoleOpen(form); });
+      box.appendChild(form);
+      go.focus();
+    }).catch(function () { box.textContent = "The server can't be reached"; });
+  }
+
+  function consoleOpen(form) {
+    var body = { path: active, versions: {} };
+    if (form) {
+      all("select", form).forEach(function (select) {
+        if (select.name.indexOf("version-") === 0) body.versions[select.name.slice(8)] = select.value;
+        else body[select.name] = select.value;
+      });
+    }
+    con.opening.textContent = "";
+    con.opening.appendChild(el("p", "ui-muted", "Starting… (waiting for the local worker if it is running a job)"));
+    post(consoleBase() + "/open", body).then(function (r) {
+      return r.json().then(function (found) {
+        if (!r.ok) { con.opening.textContent = ""; con.opening.appendChild(el("p", "ed-cl--fail", found.error || "The console couldn't start")); return; }
+        con.opening.hidden = true;
+        con.list.textContent = "";
+        con.last = 0;
+        consoleState(found.state);
+        consolePoll(true);
+        var waiting = con.waiting;
+        con.waiting = null;
+        if (waiting) consoleRun(waiting.payload, waiting.card, waiting.label);
+      });
+    }).catch(function () { con.opening.textContent = "The server can't be reached"; });
+  }
+
+  // Open the console's choices without running anything
+  function consoleOpenPanel() {
+    consolePanel();
+    consoleShow(true);
+    if (!con.state) consoleChoose();
+  }
+
   function start() {
     root = document.getElementById("ed");
     if (!root) return;
     ws = root.dataset.workspace;
     base = root.dataset.base.replace(/\/$/, "");
     editable = root.dataset.editable === "true";
+    consoleOn = editable && root.dataset.console === "true";
     var asked = new URLSearchParams(location.search);  // read before a tab rewrites the address
     var given = JSON.parse(root.dataset.tabs || "[]");
     var first = root.dataset.active || null;
@@ -1636,6 +2269,9 @@
     drawProblems();
     // A link from a requirement's page: write a script for it
     if (editable && asked.get("new")) fileDialog("new", { requirement: asked.get("requirement") || "" });
+    if (consoleOn) consoleStart();
+    var panes = $(".ed-panes", root);
+    if (panes) panes.addEventListener("scroll", function () { if (pop) closeMenu(); }, { passive: true });
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
