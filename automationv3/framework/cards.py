@@ -28,7 +28,9 @@ from its content, dedented).
 import re
 from dataclasses import dataclass, field
 
-from . import document
+from docutils import nodes
+
+from . import source
 
 PROSE, RVT, SOURCE, VARIANT = "prose", "rvt", "source", "variant"
 INDENT = "   "
@@ -57,136 +59,14 @@ class Card:
     # variant cards
     children: list = field(default_factory=list)
     count: int = 0  # how many children it had when it was cut
-
-
-def is_adornment(line):
-    return bool(document.HEADING_LINE.match(line))
-
-
-def headings(lines):
-    """[(index of a heading's first line, title, style)] for the section
-    headings in `lines` (prose, without line ends). A heading is a line
-    of text underlined with punctuation at least as long, after a blank
-    line, the start, or an overline of the same punctuation."""
-    found = []
-    i = 0
-    while i < len(lines) - 1:
-        title, under = lines[i], lines[i + 1].rstrip()
-        if (title.strip() and not title[0].isspace() and not is_adornment(title)
-                and is_adornment(under) and len(under) >= len(title.rstrip())):
-            before = lines[i - 1] if i else ""
-            over = bool(i) and is_adornment(before) and before.strip()[0] == under[0]
-            if over or not before.strip():
-                found.append((i - 1 if over else i, title.strip(), (under[0], over)))
-                i += 2
-                continue
-        i += 1
-    return found
-
-
-def chunks(text):
-    """[(kind, lines, first line)] of the text's prose and directives,
-    like document.split, but keeping every line, with its line end: a
-    directive takes the blank lines after it, and blank lines before
-    the first chunk go to it"""
-    found, current, start, kind = [], [], 1, "prose"
-    for line_no, line in enumerate(text.splitlines(keepends=True), start=1):
-        bare = line.rstrip("\r\n")
-        if kind != "prose" and bare.strip() and not bare[0].isspace():
-            found.append((kind, current, start))
-            current, start, kind = [], line_no, "prose"
-        if kind == "prose" and (document.RVT_START.match(bare)
-                                or document.VARIANT_START.match(bare)):
-            if "".join(current).strip():
-                found.append((kind, current, start))
-                current = []
-                start = line_no
-            # blank lines before the file's first chunk stay with it
-            kind = "rvt" if document.RVT_START.match(bare) else "variant"
-        current.append(line)
-    if current:
-        found.append((kind, current, start))
-    return found
+    # the rvt_block or rvt_variant it was cut from (source.py), for pages;
+    # None for a fresh card
+    node: object = field(default=None, compare=False, repr=False)
 
 
 def without_tail(source):
     """`source` without its trailing blank lines"""
     return source[:BLANK_TAIL.search(source).start()]
-
-
-def prose_cards(lines, start, styles):
-    """The prose `lines` (with line ends) as cards, one per heading.
-    `styles` is the heading styles met so far in the document, in order:
-    a style's place is its section's depth."""
-    bare = [line.rstrip("\r\n") for line in lines]
-    found = headings(bare)
-    cuts = [at for at, _, _ in found]
-    if not cuts or "".join(lines[:cuts[0]]).strip():
-        cuts.insert(0, 0)
-        found.insert(0, (0, None, None))
-    else:  # blank lines before the first heading stay with it
-        cuts[0] = 0
-    cards = []
-    for n, (_, title, style) in enumerate(found):
-        end = cuts[n + 1] if n + 1 < len(cuts) else len(lines)
-        source = "".join(lines[cuts[n]:end])
-        level = 0
-        if style is not None:
-            if style not in styles:
-                styles.append(style)
-            level = styles.index(style) + 1
-        cards.append(Card(PROSE, source, start + cuts[n], text=without_tail(source),
-                          heading=title, level=level))
-    return cards
-
-
-def rvt_card(lines, start):
-    """The card of one rvt directive: its fields, or a source card when
-    docutils can't read it"""
-    source = "".join(lines)
-    lead = next(i for i, line in enumerate(lines) if line.strip())
-    directive = "".join(lines[lead:])
-    try:
-        block = document.parse_directive(directive, document.rvt_block, "rvt")
-    except document.RvtError:
-        return Card(SOURCE, source, start, text=without_tail(source))
-    options = block["options"]
-    _, col_shift = document.content_position(directive, block["content"], block["offset"])
-    return Card(RVT, source, start, title=block["title"],
-                definitions="definitions" in options, table="table" in options,
-                variations=list(options.get("variations") or []),
-                code=block["content"], code_line=start + lead + block["offset"],
-                code_indent=col_shift(0))
-
-
-def variant_card(lines, start, styles):
-    """The card of one rvt-variant directive, holding the cards of its
-    content; or a source card when docutils can't read it"""
-    source = "".join(lines)
-    lead = next(i for i, line in enumerate(lines) if line.strip())
-    directive = "".join(lines[lead:])
-    try:
-        node = document.parse_directive(directive, document.rvt_variant, "rvt-variant")
-    except document.RvtError:
-        return Card(SOURCE, source, start, text=without_tail(source))
-    _, col_shift = document.content_position(directive, node["content"], node["offset"])
-    indent = col_shift(0)
-    children = split(node["content"], styles)
-    moved(children, start + lead + node["offset"] - 1, indent)
-    return Card(VARIANT, source, start, variations=list(node["variations"]),
-                children=children, count=len(children))
-
-
-def moved(found, lines, cols):
-    """Move cards cut from a directive's content to where they are in the
-    file: `lines` down and `cols` right"""
-    for card in found:
-        card.line += lines
-        if card.code_line:
-            card.code_line += lines
-            card.code_indent += cols
-        card.indent += cols
-        moved(card.children, lines, cols)
 
 
 def walk(found):
@@ -196,19 +76,88 @@ def walk(found):
         yield from walk(card.children)
 
 
-def split(text, styles=None):
+def split(text):
     """The cards of a script's text. Their sources, joined, are `text`."""
-    cards, styles = [], [] if styles is None else styles
-    for kind, lines, start in chunks(text):
-        if kind == "prose":
-            cards += prose_cards(lines, start, styles)
-        elif kind == "rvt":
-            cards.append(rvt_card(lines, start))
-        else:
-            cards.append(variant_card(lines, start, styles))
-    for index, card in enumerate(cards):
+    tree = source.parse(text)
+    titles = sorted((span.line, node) for node in tree.findall(nodes.title)
+                    if (span := source.locate(tree, node)) is not None)
+    return _cut(text, tree, 1, 0, titles)
+
+
+def _cut(text, container, first, cols, titles):
+    """The cards of `text`, the content of `container` (the tree, or an
+    rvt-variant), whose first line is file line `first`, indented `cols`
+    in the file. A directive runs from its first line through the blank
+    lines after it; prose is cut again at each title."""
+    lines = text.splitlines(keepends=True)
+    found, at = [], 0
+    for block in source.blocks(container):
+        start = block["line"] - first
+        end = block["end"] - first + 1
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        if "".join(lines[at:start]).strip():
+            found += _prose(lines[at:start], first + at, cols, titles)
+            at = start
+        # else: blank lines before the file's first directive stay with it
+        found.append(_directive(block, "".join(lines[at:end]), first + at, cols, titles))
+        at = end
+    if at < len(lines):
+        found += _prose(lines[at:], first + at, cols, titles)
+    for index, card in enumerate(found):
         card.index = index
-    return cards
+    return found
+
+
+def _prose(lines, start, cols, titles):
+    """Prose `lines` (with line ends), from file line `start`, as cards:
+    one from each title (its overline, if it has one) to the next"""
+    cuts = []
+    for line, title in titles:
+        i = line - start
+        if 0 <= i < len(lines) - 1:
+            under = lines[i + 1].strip()
+            if i > 0 and lines[i - 1].strip() == under:  # an overline
+                i -= 1
+            cuts.append((i, lines[line - start].strip(), _level(title)))
+    if not cuts or "".join(lines[:cuts[0][0]]).strip():
+        cuts.insert(0, (0, None, 0))
+    else:  # blank lines before the first heading stay with it
+        cuts[0] = (0,) + cuts[0][1:]
+    found = []
+    for n, (at, heading, level) in enumerate(cuts):
+        end = cuts[n + 1][0] if n + 1 < len(cuts) else len(lines)
+        text = "".join(lines[at:end])
+        found.append(Card(PROSE, text, start + at, text=without_tail(text), heading=heading,
+                          level=level, indent=cols))
+    return found
+
+
+def _level(title):
+    """A title's depth, from the sections around it: 1 for the
+    document's title"""
+    depth, node = 0, title.parent
+    while node is not None:
+        depth += isinstance(node, nodes.section)
+        node = node.parent
+    return depth
+
+
+def _directive(block, text, line, cols, titles):
+    """The card of one rvt or rvt-variant directive: its fields, or a
+    source card when it has problems"""
+    if block["problems"]:
+        return Card(SOURCE, text, line, text=without_tail(text), indent=cols)
+    if isinstance(block, source.rvt_variant):
+        children = _cut(block["content"], block, block["content_line"] or line, block["indent"],
+                        titles)
+        return Card(VARIANT, text, line, variations=list(block["variations"]),
+                    children=children, count=len(children), indent=cols, node=block)
+    options = block["options"]
+    return Card(RVT, text, line, title=block["title"], definitions="definitions" in options,
+                table="table" in options, variations=list(options.get("variations") or []),
+                code=block["code"], code_line=block["content_offset"] + 1,
+                code_indent=block["indent"], indent=cols, node=block)
 
 
 def rvt_source(card):
@@ -232,13 +181,23 @@ def rvt_source(card):
 def variant_source(card):
     """The rvt-variant directive of a card's variations and children,
     ending with one line end"""
+    return _variant(card)[0]
+
+
+VARIANT_HEAD = 3  # lines before a variant written again starts its children
+
+
+def _variant(card):
+    """(variant_source, the places of what it holds: see _placed)"""
     names = [name.strip() for name in card.variations if name.strip()]
     lines = [".. rvt-variant::", f"{INDENT}:variations: {', '.join(names)}".rstrip()]
-    body = build(card.children, card.count).rstrip("\n")
+    body, inner = _placed(card.children, card.count)
+    body = body.rstrip("\n")
     if body:
         lines += [""] + [f"{INDENT}{line}" if line.strip() else ""
                          for line in body.splitlines()]
-    return "\n".join(lines) + "\n"
+    moved = {key: place.moved(VARIANT_HEAD, len(INDENT)) for key, place in inner.items()}
+    return "\n".join(lines) + "\n", moved
 
 
 def written(card):
@@ -250,20 +209,60 @@ def written(card):
     return card.text.strip("\n") + "\n"
 
 
+@dataclass(frozen=True)
+class Place:
+    """Where a card is in the text `build` makes, lines counted from 0:
+    it covers lines `start` to `end` (not included), and the first line
+    of what its editor holds (a block's code, a section's text) is line
+    `code_start`, indented `code_indent` columns. `code_start` can be
+    before `start`: a fresh card's leading blank lines aren't written."""
+
+    start: int
+    end: int
+    code_start: int
+    code_indent: int
+
+    def moved(self, lines, cols):
+        return Place(self.start + lines, self.end + lines, self.code_start + lines,
+                     self.code_indent + cols)
+
+
 def build(cards, original_count=None):
     """The file text of `cards`. A card with a `source` goes in as it
     is; a card without one (fresh: edited or new) is written from its
     fields. `original_count` is how many cards the file had when it was
     split (default: the highest index here, plus one), which says
     whether a kept card was the file's last."""
+    return _placed(cards, original_count)[0]
+
+
+def placed(cards, original_count=None):
+    """(build's text, the Place of each card in it), the places in the
+    order of walk(cards); None for a card that isn't in the text (a
+    fresh section with no text)"""
+    text, found = _placed(cards, original_count)
+    return text, [found.get(id(card)) for card in walk(cards)]
+
+
+def _leading(text):
+    return len(text) - len(text.lstrip("\n"))
+
+
+def _placed(cards, original_count=None):
+    """(build's text, {id(card): Place} for the cards in it and the
+    cards inside them)"""
     cards = [c for c in cards
              if c.source is not None or c.kind in (RVT, VARIANT) or c.text.strip()]
     if original_count is None:
         original_count = max((c.index for c in cards if c.index is not None), default=-1) + 1
-    pieces = []
+    pieces, found, at = [], {}, 0
     for n, card in enumerate(cards):
         fresh = card.source is None
-        piece = written(card) if fresh else card.source
+        inner = {}
+        if fresh and card.kind == VARIANT:
+            piece, inner = _variant(card)
+        else:
+            piece = written(card) if fresh else card.source
         last = n == len(cards) - 1
         if last:
             was_last = not fresh and card.index == original_count - 1
@@ -276,4 +275,49 @@ def build(cards, original_count=None):
             if not follows:  # a new neighbour: exactly one blank line between
                 piece = without_tail(piece) + "\n\n"
         pieces.append(piece)
-    return "".join(pieces)
+        end = at + piece.count("\n") + (0 if piece.endswith("\n") else 1)
+        if fresh:
+            found[id(card)] = _fresh_place(card, at, end)
+            found.update({key: place.moved(at, 0) for key, place in inner.items()})
+        else:
+            found.update(_kept_places(card, at, end))
+        at += piece.count("\n")
+    return "".join(pieces), found
+
+
+def _fresh_place(card, start, end):
+    if card.kind == RVT:
+        options = sum((card.definitions, card.table,
+                       any(name.strip() for name in card.variations)))
+        return Place(start, end, start + 2 + options - _leading(card.code), len(INDENT))
+    if card.kind == VARIANT:
+        return Place(start, end, start, 0)
+    return Place(start, end, start - _leading(card.text), 0)
+
+
+def _kept_places(card, start, end, cols=0):
+    """{id: Place} for a card kept as it was cut, at line `start` and
+    column `cols`, and for the cards inside it: where they are in its
+    source, which is cut again on its own"""
+    again = split(card.source)
+    top = again[0] if again else None
+    if top is None or top.kind != card.kind:
+        return {id(card): Place(start, end, start, cols)}
+    return _places_of(card, top, start, end, cols)
+
+
+def _places_of(sent, cut, start, end, cols, origin=None):
+    """{id: Place} for `sent` (what the page sent) and the cards inside
+    it, from `cut` (the same card cut from its source, whose line 1 is
+    line `origin` here, `start` by default)"""
+    origin = start if origin is None else origin
+    if cut.kind == RVT:
+        found = {id(sent): Place(start, end, origin + cut.code_line - 1, cols + cut.code_indent)}
+    else:
+        found = {id(sent): Place(start, end, start, cols + cut.indent)}
+    if cut.kind == VARIANT and len(sent.children) == len(cut.children):
+        for child, again in zip(sent.children, cut.children):
+            first = origin + again.line - 1
+            found.update(_places_of(child, again, first,
+                                    first + len(again.source.splitlines()), cols, origin))
+    return found

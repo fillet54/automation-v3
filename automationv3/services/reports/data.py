@@ -13,7 +13,7 @@ URLs a document links to (see Links).
 import functools
 from datetime import datetime
 
-from ...framework.statements import get_statements
+from ...framework import source
 from . import rollup, store
 
 KINDS = ("applicable", "reference")
@@ -112,7 +112,8 @@ class ReportData:
         return store.file_path(self.root, self.folder, run["id"], name)
 
     def statements(self, run):
-        return get_statements(self.script_text(run))
+        """The forms the run's script ran (source.statements), by index"""
+        return source.statements(source.parse(self.script_text(run)))
 
     def state(self, run):
         return rollup.state_of(run, self.status, self.report)
