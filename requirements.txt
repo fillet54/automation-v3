@@ -1,12 +1,11 @@
--e ../paper-ui
--e ../mermaid-diag
 flask
 jinja2
 waitress
 docutils
-docopt
+docopt-ng
 requests
 pygments
 openpyxl
+quickjs-ng
 
 Sphinx

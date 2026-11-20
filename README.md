@@ -3,17 +3,19 @@
 
 ## Try the demo
 
-From a clone of this repository, with
-[paper-ui](../paper-ui) (the UI's look, a separate project) checked out
-next to it:
+From a clone of this repository, with Python 3.11 or newer:
 
 ```
 python -m venv .venv
 source .venv/bin/activate
-pip install -e ../paper-ui
-pip install -e ".[docs]"
+pip install -e .
 automation-v3 demo
 ```
+
+The package is described by `pyproject.toml`. The UI's look (paper-ui)
+and the docs' diagram renderer (mermaid-diag) are vendored in
+`automationv3/vendor` (see the README there), so nothing else needs
+checking out to run the app or build these docs.
 
 Then open http://localhost:8080.
 
@@ -48,8 +50,7 @@ worker in the same process:
 Each run deletes the earlier demo and starts again; it won't delete a
 folder it didn't make. Use `--path` for another folder, `--port` for
 another port, and `--no-docs` to skip building the documentation. The
-documentation is built only from a source checkout; without the `[docs]`
-extra the demo runs without it.
+documentation is built only from a source checkout.
 
 To present it, `presentation/overview.html` is a short reveal.js deck
 (the problem, the language, the app, requirements), and
