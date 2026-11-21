@@ -40,6 +40,11 @@ class TestLisp(unittest.TestCase):
         with self.assertRaises(ValueError):
             run("(fn x y)")
 
+    def test_a_named_fn_can_call_itself(self):
+        self.assertEqual(run("((fn fact [n] (if (< n 2) 1 (* n (fact (- n 1))))) 5)"), 120)
+        with self.assertRaises(lisp.UnboundName):
+            run("(fn fact [n] n) (fact 1)")  # the name is the fn's own, not bound outside
+
     def test_vectors_maps_and_sets_evaluate_their_items(self):
         self.assertEqual(run("[(+ 1 2) :k]"), [3, edn.Keyword("k")])
         self.assertEqual(run("(def x 2) {:a x}"), {edn.Keyword("a"): 2})
@@ -72,3 +77,29 @@ class TestLisp(unittest.TestCase):
         run("(def m {:a 1}) (def n (assoc m :b 2))", env)
         self.assertEqual(len(env[edn.Symbol("m")]), 1)
         self.assertEqual(len(env[edn.Symbol("n")]), 2)
+
+
+class TestEnvSnapshot(unittest.TestCase):
+    def test_local_items_while_another_thread_binds(self):
+        import threading
+        env, done, errors = lisp.Env(), threading.Event(), []
+
+        def bind():
+            n = 0
+            while not done.is_set():
+                env[edn.Symbol(f"x{n}")] = n
+                env.pop(edn.Symbol(f"x{n - 50}"), None)
+                n += 1
+
+        thread = threading.Thread(target=bind)
+        thread.start()
+        try:
+            for _ in range(2000):
+                try:
+                    env.local_items()
+                except RuntimeError as e:
+                    errors.append(e)
+        finally:
+            done.set()
+            thread.join()
+        self.assertEqual(errors, [])

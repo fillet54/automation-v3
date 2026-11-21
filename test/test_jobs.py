@@ -2,6 +2,7 @@ import shutil
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 import uuid
 from datetime import datetime, timedelta
 from dataclasses import asdict
@@ -16,10 +17,14 @@ from automationv3.framework.uut import Version, uut_types
 from automationv3.plugins.apollo import Sim
 from automationv3.plugins.apollo import LunarModule
 from automationv3.services import jobs as models
+from automationv3.services.reports import runs as report_runs
+from automationv3.services import scratch as scratch_service
 from automationv3.services.database import connect, init_db
 from automationv3.services.reports import rollup, store
 from automationv3.services.worker import Host, Worker
+from automationv3.services.worker import worker as worker_module
 from automationv3.services.worker.client import ServerClient
+from automationv3.services.worker.worker import LOST, JobLost
 from automationv3.services.workspace import find_worktrees
 from automationv3.web.app import create_app
 
@@ -407,7 +412,7 @@ class QueueTestCase(unittest.TestCase):
         shutil.rmtree(self.tmp)
 
     def queue(self, script="a.rst", **kw):
-        return models.queue_script(self.conn, self.root, self.rvts, script, **kw)
+        return report_runs.queue_script(self.conn, self.root, self.rvts, script, **kw)
 
 
 class TestJobModels(QueueTestCase):
@@ -529,6 +534,37 @@ class Response:
 
     def json(self):
         return self._response.get_json()
+
+    def raise_for_status(self):
+        assert self.status_code < 400, self.status_code
+
+
+class FailingSession(FlaskSession):
+    """A FlaskSession whose posts to paths ending in `suffix` answer
+    `status` instead: after the first `after` of them, `times` times"""
+
+    def __init__(self, client, server_url, suffix, status, times=1, after=0):
+        super().__init__(client, server_url)
+        self.suffix, self.status, self.times, self.after = suffix, status, times, after
+        self.seen = self.failed = 0
+        self.posted = []  # the paths posted to (answered by the server)
+
+    def post(self, url, json=None, headers=None):
+        if url.endswith(self.suffix):
+            self.seen += 1
+            if self.seen > self.after and self.failed < self.times:
+                self.failed += 1
+                return Failed(self.status)
+        self.posted.append(url[len(self.server_url):])
+        return super().post(url, json=json, headers=headers)
+
+
+class Failed:
+    def __init__(self, status_code):
+        self.status_code = status_code
+
+    def json(self):
+        return {"error": f"failed with {self.status_code}"}
 
     def raise_for_status(self):
         assert self.status_code < 400, self.status_code
@@ -803,11 +839,69 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.assertTrue(snapshot.get_data(True).startswith("t_s,downrange_m,altitude_m"))
         self.assertEqual(self.http.get(f"{base}/files/../run.json").status_code, 404)
 
+    def failing_worker(self, suffix, status, observers=(), **kw):
+        session = FailingSession(self.http, "http://server", suffix, status, **kw)
+        worker = Worker(ServerClient("http://server", "http://w1", session=session),
+                        self.worker.host, observers)
+        return worker, session
+
+    def worker_status(self):
+        with connect(self.tmp / "test.db") as conn:
+            return models.get_worker(conn, "http://w1").status
+
+    def job_status(self, job_id):
+        with connect(self.tmp / "test.db") as conn:
+            return models.get_job(conn, job_id).status
+
+    def test_a_job_the_server_took_back_is_abandoned(self):
+        ids = self.queue("plain/pass.rst")
+        worker, session = self.failing_worker("/events", 409, times=99, after=1)
+        self.assertEqual(worker.work_once(), LOST)
+        self.assertFalse([p for p in session.posted if p.endswith("/complete")])
+        self.assertEqual(self.worker_status(), "available")
+        self.assertIsNone(store.load_run(self.root, ids["report_id"], ids["run_id"])
+                          .get("outcome"))
+
+    def test_a_job_the_server_took_back_runs_no_more_steps(self):
+        self.queue("plain/fail.rst")  # (Wait 1) (Verify 1 = 2) (Wait 2)
+        seen = Recorder()
+        worker, _ = self.failing_worker("/events", 409, times=99, after=1, observers=[seen])
+        self.assertEqual(worker.work_once(), LOST)
+        # taken back at the first event after procedure_begin: no step runs
+        self.assertEqual([kind for kind, _ in seen.events].count("step_start"), 0)
+
+    def test_events_the_server_missed_are_sent_again(self):
+        ids = self.queue("plain/pass.rst")
+        worker, session = self.failing_worker("/events", 500, after=1)
+        self.assertEqual(worker.work_once(), "pass")
+        self.assertEqual(session.failed, 1)
+        events = store.read_events(self.root, ids["report_id"], ids["run_id"])
+        self.assertEqual([e["seq"] for e in events], list(range(1, len(events) + 1)))
+        self.assertEqual(events[-1]["kind"], "procedure_end")
+
+    def test_a_job_that_cannot_start_goes_back_to_the_queue(self):
+        ids = self.queue("plain/pass.rst")
+        worker, _ = self.failing_worker("/start", 500)
+        with self.assertRaises(AssertionError):  # the test session's HTTP error
+            worker.work_once()
+        self.assertEqual(self.job_status(ids["run_id"]), "pending")
+        self.assertEqual(self.worker_status(), "available")
+        self.assertEqual(worker.work_once(), "pass")
+
+    def test_completing_is_retried(self):
+        ids = self.queue("plain/pass.rst")
+        worker, session = self.failing_worker("/complete", 500, times=2)
+        with mock.patch.object(worker_module, "RETRY_DELAYS", (0, 0, 0)):
+            self.assertEqual(worker.work_once(), "pass")
+        self.assertEqual(session.failed, 2)
+        run = store.load_run(self.root, ids["report_id"], ids["run_id"])
+        self.assertEqual(run["outcome"], "pass")
+
     def test_only_the_worker_holding_a_job_attaches_to_it(self):
         ids = self.queue("plain/pass.rst")
         other = ServerClient("http://server", "http://w2",
                              session=FlaskSession(self.http, "http://server"))
-        with self.assertRaises(AssertionError):  # the test session's HTTP error
+        with self.assertRaises(JobLost):
             other.attach(ids["run_id"], "x.txt", b"x")
         self.assertEqual(store.list_files(self.root, ids["report_id"], ids["run_id"]), [])
 
@@ -1154,7 +1248,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
         page = self.http.get(f"/reports/{report_id}").get_data(True)
         self.assertIn(": pass on lm LUM099, not the report's versions", page)
         self.assertIn("1 outdated", page)
-        self.assertEqual(models.passed_combinations(self.root, report_id), set())
+        self.assertEqual(report_runs.passed_combinations(self.root, report_id), set())
         dialog = self.http.get("/runner/new", query_string={
             "report": report_id, "script": "BRA/tc.rst"}).get_data(True)
         self.assertIn("Add 1 run to the report", dialog)
@@ -1206,7 +1300,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
 
     def test_scratch_runs_stay_out_of_reports(self):
         self.scratch("BRA/modes.rst", "plain/pass.rst")
-        runs = models.scratch_runs(self.root)
+        runs = scratch_service.scratch_runs(self.root)
         self.assertEqual(sorted((r["script"], (r["variation"] or {}).get("name"))
                                 for r in runs),
                          [("BRA/modes.rst", "high"), ("BRA/modes.rst", "low"),
@@ -1227,14 +1321,14 @@ class TestWorkerAgainstServer(unittest.TestCase):
 
     def test_run_again_uses_the_script_as_it_is_now(self):
         self.scratch("plain/pass.rst")
-        (first,) = models.scratch_runs(self.root)
+        (first,) = scratch_service.scratch_runs(self.root)
         self.assertEqual(self.worker.work_once(), "pass")
 
         script = find_worktrees(self.gitdir / "rvts")[self.branch] / "plain/pass.rst"
         script.write_text(FAILING)  # an uncommitted edit
         response = self.http.post(f"/scratch/runs/{first['id']}/again")
         self.assertEqual(response.status_code, 302)
-        again, _ = models.scratch_runs(self.root)
+        again, _ = scratch_service.scratch_runs(self.root)
         self.assertNotEqual(again["closure_hash"], first["closure_hash"])
         self.assertEqual(self.worker.work_once(), "fail")
 
@@ -1243,7 +1337,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.worker.work_once()
         self.scratch("plain/fail.rst")
         self.http.post("/scratch/clear", data={"workspace": self.branch})
-        (left,) = models.scratch_runs(self.root)
+        (left,) = scratch_service.scratch_runs(self.root)
         self.assertEqual((left["script"], left["outcome"]), ("plain/fail.rst", None))
 
     def edit(self, path, text):
@@ -1275,14 +1369,14 @@ class TestWorkerAgainstServer(unittest.TestCase):
         self.assertEqual(self.worker.work_once(), "fail")
         self.scratch("plain/pass.rst", files="checked in")
         self.assertEqual(self.worker.work_once(), "pass")
-        checked_in, in_work = models.scratch_runs(self.root)
+        checked_in, in_work = scratch_service.scratch_runs(self.root)
         self.assertEqual((checked_in["source"], in_work["source"]), ("checked in", "in work"))
         self.http.post(f"/scratch/runs/{checked_in['id']}/again")
         self.assertEqual(self.worker.work_once(), "pass")  # still as checked in
 
     def test_scratch_runs_one_variation(self):
         self.scratch("BRA/modes.rst", variation="low")
-        (run,) = models.scratch_runs(self.root)
+        (run,) = scratch_service.scratch_runs(self.root)
         self.assertEqual(run["variation"]["name"], "low")
 
     def test_reports_run_what_is_checked_in(self):
@@ -1306,7 +1400,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
             '("a"\n  ["one" [1]\n   "two" [2]])\n(Verify a > 0)', "table"))
         self.scratch("plain/rows.rst")
         self.assertEqual(self.worker.work_once(), "pass")
-        (run,) = models.scratch_runs(self.root)
+        (run,) = scratch_service.scratch_runs(self.root)
         page = self.http.get(f"/reports/scratch/runs/{run['id']}").get_data(True)
         self.assertRegex(page, r'<strong>Row</strong> one · a = 1 <span class="duration">')
         self.assertRegex(page, r'2 rows <span class="duration">\d+ ms')  # the table
@@ -1390,6 +1484,12 @@ class TestPlanning(unittest.TestCase):
     def test_unknown_filter_symbol_is_an_error(self):
         plan, _ = self.runs(filter_source="(= nope 1)")
         self.assertEqual(plan.errors, ["Variation filter uses unknown symbol nope"])
+
+    def test_a_filter_function_may_call_itself(self):
+        plan, runs = self.runs(environments=["sim"],
+                               filter_source="((fn f [m] (if (= m :x) (f :y) (= m mode))) :x)")
+        self.assertEqual(plan.errors, [])
+        self.assertEqual(runs, [("a.rst", "sim", "y")])
 
 
 class TestRollupColor(unittest.TestCase):
