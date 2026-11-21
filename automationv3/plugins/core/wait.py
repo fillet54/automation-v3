@@ -2,7 +2,7 @@
 
 from automationv3.framework import clock, context, edn, markup
 from automationv3.framework.block import ASSERTION, BlockResult, BuildingBlock
-from automationv3.framework.steps import current_runtime
+from automationv3.framework.steps import silently
 
 from .verify import parse, run_check, show
 
@@ -159,16 +159,18 @@ def shown_time(value):
 def poll(check, within, every):
     """Run `check` until it passes or `within` seconds pass; its block
     calls run silently, so polling doesn't flood the report"""
-    runtime = current_runtime()
     keeper = clock.current()
     started = keeper.now()
+    deadline = started + within
     while True:
-        with runtime.within(silent=True):
+        with silently():
             passed, compared = check()
-        waited = keeper.now() - started
+        now = keeper.now()
+        waited = now - started
         if passed:
             return BlockResult(True, stdout=f"after {waited:g}s: {compared}")
-        if waited >= within:
+        if now >= deadline:
             return BlockResult(False, stdout=f"not within {shown_time(within)}: "
                                              f"{compared}")
-        keeper.sleep(min(every, within - waited) if every > 0 else within - waited)
+        remaining = deadline - now
+        keeper.sleep(min(every, remaining) if every > 0 else remaining)

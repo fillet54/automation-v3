@@ -260,8 +260,7 @@ def start_client(args):
     data = Path(args["--data-path"] or data_home() / "client").resolve()
     (data / "reports").mkdir(parents=True, exist_ok=True)
     db_path = data / "client.db"
-    with closing(connect(db_path)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
+    with closing(connect(db_path, wal=True)) as conn:
         init_db(conn)
     app = create_app(DB_PATH=db_path, WORKSPACE_PATH=workspace_path,
                      REPORTS_PATH=data / "reports", CENTRAL=central,
@@ -295,8 +294,7 @@ def start_server(args):
         check_workspace(workspace_path)
     reports_path.mkdir(exist_ok=True)
 
-    with closing(connect(db_path)) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
+    with closing(connect(db_path, wal=True)) as conn:
         init_db(conn)
         cleanup_finished(conn, reports_path)
 
@@ -373,18 +371,19 @@ def start_local_worker(db_path, reports_path, config):
 
 
 def start_worker(args):
+    from .services.client import normal_server
     from .services.worker import Host, Worker
     from .services.worker.client import ServerClient
+    from .services.worker.host import read_config
 
     if not args["--central-server"]:
         sys.exit("--central-server=URL is required")
     self_url = f"http://{socket.gethostname()}:{port(args)}"
-    server = args["--central-server"]
-    if "://" not in server:
-        server = f"http://{server}"
+    server = normal_server(args["--central-server"])
+    config = read_config(args["--config"])
     worker = Worker(
-        ServerClient(server, self_url, token=worker_token(args["--config"])),
-        Host.from_file(args["--config"]),
+        ServerClient(server, self_url, token=worker_token(config)),
+        Host.from_config(config),
     )
     try:
         registered = worker.check_in(started=True)
@@ -408,12 +407,14 @@ def start_worker(args):
 
 def worker_token(config):
     """The worker token: AUTOMATION_WORKER_TOKEN, else "token" in the
-    worker's config file, else None"""
-    import json
+    worker's config dict (or config file path), else None"""
     if os.environ.get("AUTOMATION_WORKER_TOKEN"):
         return os.environ["AUTOMATION_WORKER_TOKEN"]
+    if isinstance(config, dict):
+        return config.get("token")
     if config:
-        return json.loads(Path(config).read_text()).get("token")
+        from .services.worker.host import read_config
+        return read_config(config).get("token")
     return None
 
 
@@ -601,7 +602,6 @@ def scratch(args, central):
 def local_versions(central, versions):
     """`versions` with each NAME=local replaced by the version of your
     local build, uploaded first if it isn't yet"""
-    from .framework.uut import uut_types
     from .services import builds, client
 
     server = None
@@ -613,15 +613,13 @@ def local_versions(central, versions):
             raise client.ClientError(f"No local {uut} build: set where they land in "
                                      f"{client.config_home() / 'client.json'}")
         server = server or central.uuts()
-        uploaded = next((v["id"] for v in server.get(uut, [])
-                         if v["digest"] == build.digest), None)
-        if uploaded is None:
-            print(f"Uploading your {uut} build {build.id}...")
-            try:
-                uploaded = uut_types()[uut]().upload_build(build).id
-            except (RuntimeError, NotImplementedError, OSError) as e:
-                raise client.ClientError(f"Couldn't upload the build: {e}") from None
-        versions[uut] = uploaded
+        try:
+            versions[uut] = builds.ensure_uploaded(
+                uut, build, server,
+                on_upload=lambda b, u=uut: print(f"Uploading your {u} build {b.id}..."),
+            )
+        except (RuntimeError, NotImplementedError, OSError) as e:
+            raise client.ClientError(f"Couldn't upload the build: {e}") from None
     builds.remember_used(versions)
     return versions
 
@@ -641,8 +639,7 @@ def list_builds(central):
         if build is None:
             print(f"{uut}: no build in {folder}")
             continue
-        uploaded = next((v["id"] for v in server.get(uut, [])
-                         if v["digest"] == build.digest), None)
+        uploaded = builds.matched_version(uut, build, server)
         state = f"uploaded as {uploaded}" if uploaded else "not uploaded yet"
         print(f"{uut}: {build.id} in {folder}, {state}")
     return 0
@@ -751,8 +748,6 @@ def flat_options(args):
 
 def import_to_server(args):
     """requirements import --server: upload each export folder, zipped"""
-    import base64
-
     from .services import client
     from .services.requirements import export
 
@@ -764,15 +759,14 @@ def import_to_server(args):
                 if not (path / "manifest.json").is_file():
                     print(f"{source}: no manifest.json")
                     return 1
-                upload = {"file": base64.b64encode(export.zip_folder(path)).decode(),
-                          "name": path.resolve().name + ".zip"}
+                got = central.import_requirements(
+                    export.zip_folder(path), path.resolve().name + ".zip")
             elif path.is_file():
-                upload = {"file": base64.b64encode(path.read_bytes()).decode(),
-                          "name": path.name, **flat_options(args)}
+                got = central.import_requirements(
+                    path.read_bytes(), path.name, **flat_options(args))
             else:
                 print(f"{source}: no such file or folder")
                 return 1
-            got = central.call("POST", "/requirements/import", upload).json()
             print(f"Import {got['import']}: {source}")
             for label, outcome in got["outcomes"]:
                 print(f"  {label}: {outcome}")

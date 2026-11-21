@@ -19,6 +19,7 @@ from pathlib import Path
 import requests
 
 from ..framework.closure import resolve
+from .util import git, write_json
 
 
 class ClientError(Exception):
@@ -54,13 +55,7 @@ def load_credentials():
 
 
 def save_credentials(data):
-    path = credentials_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, path)
+    write_json(credentials_path(), data, mode=0o600)
 
 
 def remember(server, token, email):
@@ -170,6 +165,12 @@ class CentralClient:
         params = [("id", id) for id in ids] + ([("context", context)] if context else [])
         return self.call("GET", "/requirements", params=params).json()
 
+    def import_requirements(self, content, name, **options):
+        """Upload a zipped export folder or flat requirements file (admins only)"""
+        import base64
+        payload = {"file": base64.b64encode(content).decode(), "name": name, **options}
+        return self.call("POST", "/requirements/import", payload).json()
+
     def uuts(self):
         return self.call("GET", "/uuts").json()
 
@@ -228,11 +229,9 @@ def upload_files(root, scripts):
 def current_branch(root):
     """The git branch checked out at `root`, or "" """
     try:
-        out = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root,
-                             capture_output=True, text=True, timeout=10)
+        return git(root, "rev-parse", "--abbrev-ref", "HEAD", timeout=10).strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    return out.stdout.strip() if out.returncode == 0 else ""
 
 
 def replay(observer, event):

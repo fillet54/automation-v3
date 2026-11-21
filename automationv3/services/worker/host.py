@@ -12,32 +12,16 @@ checkout with uncommitted changes): runs are only identical when all of
 it matches.
 """
 
-import functools
 import json
-import subprocess
 from pathlib import Path
 
-from ... import __version__
 from ...framework.uut import environment_types, uut_types
+from ..util import framework_fingerprint  # noqa: F401
 
-PACKAGE = Path(__file__).resolve().parents[2]
 
-
-@functools.lru_cache(maxsize=1)
-def framework_fingerprint():
-    """The framework's version; for a git checkout, its commit and
-    whether it has uncommitted changes (a dev install)"""
-    def git(*args):
-        return subprocess.run(["git", *args], cwd=PACKAGE, capture_output=True,
-                              text=True, timeout=10)
-    try:
-        head = git("rev-parse", "HEAD")
-    except (OSError, subprocess.SubprocessError):
-        head = None
-    if head is None or head.returncode != 0:
-        return {"version": __version__, "git": None, "dev": False}
-    dirty = git("status", "--porcelain", "--untracked-files=no").stdout.strip()
-    return {"version": __version__, "git": head.stdout.strip(), "dev": bool(dirty)}
+def read_config(path):
+    """Parse a worker's JSON config file, or {} when no path is given"""
+    return json.loads(Path(path).read_text()) if path else {}
 
 
 class Host:
@@ -57,7 +41,7 @@ class Host:
 
     @classmethod
     def from_file(cls, path):
-        return cls.from_config(json.loads(open(path).read()) if path else {})
+        return cls.from_config(read_config(path))
 
     def fingerprint(self, name):
         """Environment `name`'s fingerprint, with the framework's"""

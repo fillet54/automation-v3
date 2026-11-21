@@ -2,7 +2,6 @@
 
 from flask import Flask, current_app, g, has_app_context, redirect, url_for
 
-from ..framework import rst
 from ..services.requirements import models as requirements
 from ..services.settings import Settings
 import tempfile
@@ -33,19 +32,15 @@ def requirement_key():
     remote = current_app.config.get("REMOTE_REQUIREMENTS")
     if remote is not None:
         return remote.key(g.get("requirement_context"))
-    latest = get_db().execute("SELECT MAX(id) FROM imports").fetchone()[0]
+    latest = requirements.latest_import_id(get_db())
     return g.get("requirement_context") or "trunk", latest
 
 
 def checked_in_cache(config):
     """Where checked-in files are extracted: CHECKED_IN_PATH, else
     checked-in/ beside the database"""
-    if config.get("CHECKED_IN_PATH"):
-        return Path(config["CHECKED_IN_PATH"])
-    db = config.get("DB_PATH")
-    if db and str(db) != ":memory:":
-        return Path(db).resolve().parent / "checked-in"
-    return Path(tempfile.mkdtemp(prefix="checked-in-"))
+    from .context import cache_dir
+    return cache_dir(config, "CHECKED_IN_PATH", "checked-in")
 
 
 def workspace_source(config):
@@ -96,7 +91,6 @@ def create_app(**config):
     app.register_blueprint(hooks.hooks)
     app.register_blueprint(api.api, url_prefix="/api")
     app.teardown_appcontext(close_db)
-    rst.set_requirement_lookup(requirement_lookup, requirement_key)
 
     @app.route("/")
     def index():

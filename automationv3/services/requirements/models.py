@@ -15,10 +15,10 @@ A context is where requirements are read from:
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from pathlib import Path
 
 from ...framework.requirement import Requirement
+from ..util import iso
 from . import export, store
 
 __all__ = ["Requirement", "find_by_id", "find_all", "subsystems", "insert",
@@ -62,15 +62,28 @@ def resolve(conn, context=None):
     raise ContextError(f"{context!r}: a context is trunk, trunk@N, set:NAME or SPEC@BASELINE")
 
 
-def as_requirement(spec, row):
-    attributes = json.loads(row["attributes"])
+def latest_import_id(conn):
+    """The id of the newest requirement import, or None"""
+    return conn.execute("SELECT MAX(id) FROM imports").fetchone()[0]
+
+
+def build_requirement(spec, id, text, attributes, satisfies, section, version=None, text_hash=None):
     subsystem = attributes.get("subsystem")
-    return Requirement(id=row["id"], text=row["text"],
-                       subsystem=", ".join(subsystem) if isinstance(subsystem, list) else subsystem,
-                       spec=spec, attributes=attributes,
-                       satisfies=tuple(json.loads(row["satisfies"])),
-                       section=tuple(json.loads(row["section"])), version=row["hash"],
-                       text_hash=row["text_hash"])
+    return Requirement(
+        id=id, text=text,
+        subsystem=", ".join(subsystem) if isinstance(subsystem, list) else subsystem,
+        spec=spec, attributes=dict(attributes),
+        satisfies=tuple(satisfies), section=tuple(section),
+        version=version, text_hash=text_hash,
+    )
+
+
+def as_requirement(spec, row):
+    return build_requirement(
+        spec, row["id"], row["text"], json.loads(row["attributes"]),
+        json.loads(row["satisfies"]), json.loads(row["section"]),
+        version=row["hash"], text_hash=row["text_hash"],
+    )
 
 
 def _in_context(conn, context, spec=None):
@@ -273,17 +286,25 @@ def trace_issues(conn, context=None):
 WORKSPACE_CONFIG = "automation.json"
 
 
+def read_workspace_context(root):
+    """(context_or_None, error_or_None) from automation.json at `root`."""
+    path = Path(root) / WORKSPACE_CONFIG
+    if not path.is_file():
+        return None, None
+    try:
+        return json.loads(path.read_text()).get("requirements") or None, None
+    except (OSError, ValueError, AttributeError) as e:
+        return None, f"{WORKSPACE_CONFIG} can't be read ({e}); showing trunk"
+
+
 def workspace_context(conn, root):
     """(context, problem): the context a workspace verifies, from
     "requirements" in automation.json at its root (trunk if it says
     nothing), and why it fell back to trunk, if it did"""
-    path = Path(root) / WORKSPACE_CONFIG
-    if not path.is_file():
-        return "trunk", None
-    try:
-        context = json.loads(path.read_text()).get("requirements") or "trunk"
-    except (ValueError, AttributeError) as e:
-        return "trunk", f"{WORKSPACE_CONFIG} can't be read ({e}); showing trunk"
+    configured, problem = read_workspace_context(root)
+    if problem is not None:
+        return "trunk", problem
+    context = configured or "trunk"
     try:
         resolve(conn, context)
     except ContextError as e:
@@ -292,10 +313,6 @@ def workspace_context(conn, root):
 
 
 LOCAL = "LOCAL"
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 def insert(conn, requirements, spec=LOCAL):
@@ -314,4 +331,4 @@ def insert(conn, requirements, spec=LOCAL):
                     files={"index.rst": "\n".join(lines).encode()})
     s.requirements = export.spec_requirements(s)
     store.import_export(conn, export.Export("<insert>", {"format": 1}, [s], [],
-                                            export.exported_at(now())))
+                                            export.exported_at(iso(timespec="microseconds"))))

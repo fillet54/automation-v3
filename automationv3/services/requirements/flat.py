@@ -28,9 +28,10 @@ import csv
 import io
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import PurePath
 
+from ..util import iso
 from . import export
 from .export import ExportError
 
@@ -238,13 +239,10 @@ def read(data, name, spec, baseline=None, title=None, level="software", parents=
 
 
 def check_spec(name, spec, level, parents):
-    if not spec or not export.KEY.match(spec):
-        raise ExportError(f"{name}: name the spec it is, e.g. SRS "
-                          f"(letters, digits, '-', '_' and '.')")
-    if level not in export.LEVELS:
-        raise ExportError(f"{name}: level {level!r} is not one of {', '.join(export.LEVELS)}")
-    if level == "system" and any(p and p.strip() for p in parents):
-        raise ExportError(f"{name}: a system spec has no parents")
+    export.validate_spec(
+        name, spec, level, parents,
+        key_error=f"{name}: name the spec it is, e.g. SRS (letters, digits, '-', '_' and '.')",
+    )
 
 
 def as_export(name, rows, attributes, spec, baseline, title, level, parents, source):
@@ -261,12 +259,8 @@ def as_export(name, rows, attributes, spec, baseline, title, level, parents, sou
     except ExportError as e:
         raise ExportError(f"{name}: {e}") from None
     manifest = {"format": export.FORMAT, "exporter": {"name": "flat"},
-                "exported_at": now(), "specs": [entry]}
+                "exported_at": iso(timespec="microseconds"), "specs": [entry]}
     return export.Export(name, manifest, [s], [], export.exported_at(manifest["exported_at"]))
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat()
 
 
 def check_columns(found, columns, name):
@@ -374,19 +368,20 @@ def escape(text):
 
 
 def heading(title, mark):
-    return [title, mark * max(len(title), 1), ""]
+    from ...framework.markup import heading as rst_heading
+    return [*str(rst_heading(title, mark)).splitlines(), ""]
 
 
 def document(title, rows):
     """The spec's index.rst: its title, then each section's
     requirements, in the order the sections first appear"""
-    lines = heading(escape(title), "=")
+    lines = heading(title, "=")
     sections = {"": []}  # requirements in no section come before any heading
     for row in rows:
         sections.setdefault(row["section"], []).append(row)
     for section, members in sections.items():
         if section:
-            lines += heading(escape(section), "-")
+            lines += heading(section, "-")
         for row in members:
             lines.append(f".. requirement:: {row['id']}")
             links = ", ".join(t.strip() for t in row["satisfies"].split(",") if t.strip())
