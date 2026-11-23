@@ -32,6 +32,8 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from .paths import posix
+
 from . import edn, source
 from .language import (
     DECLARATIONS, DEFINITIONS, DIRECTIVES, PRECONDITION, ancestor_files, head,
@@ -237,9 +239,9 @@ def resolve(root, script, text=None, texts=None):
     """The closure of `script` (relative to `root`), using `text` if given.
     `texts` maps paths to text that stands in for those files on disk (an
     editor's unsaved documents)."""
-    texts = texts or {}
+    texts = {posix(path): text for path, text in (texts or {}).items()}
     root = Path(root).resolve()
-    script = str(PurePosixPath(script))
+    script = str(PurePosixPath(posix(script)))
     closure = Closure(script)
     errors = closure.errors
 
@@ -248,7 +250,7 @@ def resolve(root, script, text=None, texts=None):
         closure.diagnostics.append(d)
         errors.append(str(d))
     if text is None:
-        text = texts[script] if script in texts else (root / script).read_text()
+        text = texts[script] if script in texts else (root / script).read_text(encoding="utf-8")
     script_statements = read_statements(script, text, errors, closure.diagnostics)
     script_forms = [statement.form for statement in script_statements]
 
@@ -261,7 +263,7 @@ def resolve(root, script, text=None, texts=None):
         errors.append(message)
     closure.load_order = chain + closure.imports + [script]
     core_paths = closure.load_order[:-1]
-    closure.files = {path: texts[path] if path in texts else (root / path).read_text()
+    closure.files = {path: texts[path] if path in texts else (root / path).read_text(encoding="utf-8")
                      for path in core_paths}
     closure.files[script] = text
 
