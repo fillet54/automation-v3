@@ -1,12 +1,15 @@
 """Reading repositories with libgit2 (services/repo.py) gives what the
 git command gives: checked against it on the same repositories"""
 
+import contextlib
+import io
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from automationv3.services import repo, workspace
 from automationv3.services.client import current_branch
@@ -71,6 +74,19 @@ class TestRepo(unittest.TestCase):
         self.assertEqual(workspace.edited_files(odd), self.cli_edited(odd))
         # the top of the worktree: everything
         self.assertEqual(workspace.edited_files(self.top), self.cli_edited(self.top))
+
+    def test_if_pygit2s_internals_change_the_status_is_used(self):
+        (self.rvts / "a.rst").write_text("changed\n")
+        (self.rvts / "new.rst").write_text("n\n")
+        (self.top / "outside.txt").write_text("elsewhere\n")
+        broken = mock.patch.object(repo, "_diff", side_effect=AttributeError("no _index"))
+        with broken, mock.patch.object(repo, "_warned", []), \
+                self.assertLogs("automationv3.repo", "WARNING") as logged, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(workspace.edited_files(self.rvts), {"a.rst", "new.rst"})
+            self.assertEqual(workspace.edited_files(self.rvts), {"a.rst", "new.rst"})
+        self.assertEqual(len(logged.records), 1)  # once
+        self.assertIn("no _index", err.getvalue())
 
     def test_with_nothing_checked_in_everything_is_edited(self):
         empty = self.tmp / "empty"

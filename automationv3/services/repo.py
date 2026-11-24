@@ -10,13 +10,17 @@ Fetching and cloning stay with the git command (services/mirror.py), so
 the user's credential helpers and SSH setup keep working.
 """
 
+import logging
 import os
 import shutil
 import stat
+import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 
 import pygit2
+
+log = logging.getLogger("automationv3.repo")
 
 
 class GitError(RuntimeError):
@@ -133,17 +137,36 @@ def _diff(repo, under, tree=None):
     return Diff.from_c(bytes(ffi.buffer(found)[:]), repo)
 
 
+_warned = []  # the folder diff failed once: said so, and the status is used from then on
+
+
 def changed_paths(repo, under=""):
     """Paths under folder `under` (relative to it, "/" between folders)
     whose files differ from HEAD: modified, staged, deleted or new and not
-    ignored. Only that folder is looked at, however big the repository."""
+    ignored. Only that folder is looked at, however big the repository.
+
+    That reaches into pygit2's internals (see _diff); if a pygit2 release
+    changes them, this warns once and reads the whole repository's status
+    instead: slower in a large repository, but the same answer."""
     under = under.strip("/")
     start = under + "/" if under else ""
-    found = set()
-    for diff in (_diff(repo, under, head_commit(repo)), _diff(repo, under, False)):
-        for delta in diff.deltas:
-            found.update((delta.old_file.path, delta.new_file.path))
-    return {path[len(start):] for path in found if path.startswith(start)}
+    if not _warned:
+        try:
+            found = set()
+            for diff in (_diff(repo, under, head_commit(repo)), _diff(repo, under, False)):
+                for delta in diff.deltas:
+                    found.update((delta.old_file.path, delta.new_file.path))
+            return {path[len(start):] for path in found if path.startswith(start)}
+        except Exception as e:
+            _warned.append(e)
+            message = (f"Finding edited files in just the workspace's folder failed "
+                       f"({type(e).__name__}: {e}); reading the whole repository's status "
+                       f"instead, which is slower in a large repository. pygit2 "
+                       f"{pygit2.__version__} may have changed what this relies on.")
+            log.warning(message)
+            print(f"Warning: {message}", file=sys.stderr)
+    return {path[len(start):] for path, flags in repo.status(untracked_files="all").items()
+            if flags & CHANGED and path.startswith(start)}
 
 
 def is_dirty(repo):
