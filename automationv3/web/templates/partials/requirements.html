@@ -1,37 +1,84 @@
 {% import "ui/components.html" as ui %}
-<form method="get" action="{{ url_for('jobqueue.new') }}" class="ui-stack">
+{#- What the selection (every requirement, a spec or a subsystem) holds: how many scripts test, and, with a
+    report picked under Add to, how they stand in it (web/requirements.coverage) -#}
+{% set COLORS = {"green": ("success", "passing"), "red": ("danger", "failing"), "partial": ("warning", "partial"),
+                 "untested": ("neutral", "no tests"), "absent": ("neutral", "not in the report")} %}
+<div class="req-summary" data-req-summary>
+  {% call ui.stats("Coverage of this selection") %}
+    {{ ui.stat("Requirements", summary.total, sub=("in " ~ (selected_subsystem or selected_spec)) if (selected_subsystem or selected_spec) else "all of them") }}
+    {% if workspace %}
+    {% set pct = ((summary.tested * 100 / summary.total) | round | int) if summary.total else 0 %}
+    {% call ui.stat("Tested", summary.tested, sub=pct ~ "% · by " ~ summary.scripts ~ " script" ~ ("" if summary.scripts == 1 else "s"),
+                    tone="success" if summary.total and summary.tested == summary.total else None) %}
+      <span class="report-meter__bar" aria-hidden="true">
+        {%- if summary.tested %}<span class="report-meter__green" style="flex-grow: {{ summary.tested }};"></span>{% endif -%}
+        {%- if summary.untested %}<span class="report-meter__untested" style="flex-grow: {{ summary.untested }};"></span>{% endif -%}
+      </span>
+    {% endcall %}
+    {{ ui.stat("Untested", summary.untested, sub="no script references them", tone="warning" if summary.untested else None) }}
+    {{ ui.stat("Suspect", summary.suspect, sub="text changed since a script was reviewed", tone="warning" if summary.suspect else None) }}
+    {% if summary.unknown %}{{ ui.stat("Not in the database", summary.unknown, sub="cited by scripts", tone="danger") }}{% endif %}
+    {% endif %}
+    {% if report %}
+    {% set r = summary.report %}
+    {% set tracked = summary.total - r.absent %}
+    {% call ui.stat("In " ~ (report.name or report.id[:8]), r.green ~ " / " ~ tracked ~ " passing",
+                    sub=(r.red ~ " failing · " ~ r.partial ~ " partial · " ~ r.untested ~ " without tests" ~ (" · " ~ r.absent ~ " not in it" if r.absent else "")),
+                    tone="danger" if r.red else ("success" if tracked and r.green == tracked else None)) %}
+      <span class="report-meter__bar" aria-hidden="true">
+        {%- for color in ("green", "red", "partial", "untested") if r[color] %}<span class="report-meter__{{ color }}" style="flex-grow: {{ r[color] }};"></span>{% endfor -%}
+      </span>
+    {% endcall %}
+    {% endif %}
+  {% endcall %}
+</div>
+
+<form method="get" action="{{ url_for('jobqueue.new') }}" class="ui-stack" data-req-form>
+  {#- Not part of the form (form= names none): the search only filters the rows shown -#}
+  <div class="req-search">
+    {{ ui.icon("search", 14) }}
+    <input type="search" name="q" id="req-search" form="req-search-only" class="ui-input" value="{{ query }}"
+           placeholder="Search the text{% if selected_subsystem or selected_spec %} in {{ selected_subsystem or selected_spec }}{% endif %}: words, parts of words, small typos"
+           aria-label="Search the requirements' text" autocomplete="off" data-req-search>
+    <span class="ui-muted req-search__count" data-req-count aria-live="polite"></span>
+  </div>
   {% if workspace %}
   {% call ui.toolbar() %}
     <label class="ui-row" for="req-workspace"><span class="ui-field__label">Workspace</span>
     {{ ui.select("workspace", workspaces, selected=workspace, id="req-workspace", mono=True,
                  attrs={"hx-get": url_for('requirements.list', subsystem=selected_subsystem, spec=selected_spec, context=ctx_param), "hx-target": "#requirements",
-                        "hx-swap": "innerHTML", "hx-push-url": "true"}) }}</label>
+                        "hx-swap": "innerHTML", "hx-push-url": "true", "hx-include": "#req-report, #req-search"}) }}</label>
     <label class="ui-row" style="font-size: 13px;"><input type="checkbox" data-select-all
-           style="width: 16px; height: 16px; accent-color: var(--ui-accent);"
-           onchange="this.closest('form').querySelectorAll('[data-select-requirement]').forEach(function (box) { box.checked = this.checked; }, this)">
-      Select all{% if selected_subsystem %} in <span class="ui-mono">{{ selected_subsystem }}</span>{% endif %}</label>
+           style="width: 16px; height: 16px; accent-color: var(--ui-accent);">
+      <span>Select all<span data-select-all-what>{% if selected_subsystem %} in <span class="ui-mono">{{ selected_subsystem }}</span>{% endif %}</span></span></label>
     <span class="ui-spacer"></span>
     {% if reports %}
     <label class="ui-row" for="req-report"><span class="ui-field__label">Add to</span>
     {% set options = [("", "a new report")] %}
     {% for r in reports %}{% set _ = options.append((r.id, r.name or r.id[:8])) %}{% endfor %}
-    {{ ui.select("report", options, selected=target, id="req-report") }}</label>
+    {{ ui.select("report", options, selected=target, id="req-report",
+                 attrs={"hx-get": url_for('requirements.list', subsystem=selected_subsystem, spec=selected_spec, context=ctx_param), "hx-target": "#requirements",
+                        "hx-swap": "innerHTML", "hx-push-url": "true", "hx-include": "#req-workspace, #req-search"}) }}</label>
     {% endif %}
-    {{ ui.button("Queue selected…", variant="primary", icon="play", type="submit") }}
+    {{ ui.button("Queue all tested…", icon="play", type="button",
+                 attrs={"data-queue-tested": "", "title": "Every requirement shown that a script references", "disabled": None if summary.tested else "disabled"}) }}
+    {{ ui.button("Queue selected…", variant="primary", icon="play", type="submit", attrs={"data-queue-selected": ""}) }}
   {% endcall %}
   {% endif %}
 
-  {% call ui.table(([{"label": "Select", "sr": True}] if workspace else []) + ["Requirement", "Text", "Tested by"]) %}
+  {% call ui.table(([{"label": "Select", "sr": True}] if workspace else []) + ["Requirement", "Text", "Tested by"], body_id="req-rows") %}
     {% for requirement in requirements %}
     {% set scripts = linked.get(requirement.id, []) %}
-    <tr style="vertical-align: top;">
+    <tr style="vertical-align: top;" data-req-row{% if scripts %} data-tested{% endif %}>
       {% if workspace %}
       <td style="width: 1%;"><input type="checkbox" name="requirement" value="{{ requirement.id }}" aria-label="Select {{ requirement.id }}"
                  style="width: 16px; height: 16px; accent-color: var(--ui-accent);" data-select-requirement
                  {% if not scripts %}title="No scripts reference it yet: a report tracks it until some do"{% endif %}></td>
       {% endif %}
-      <td style="white-space: nowrap;">{{ ui.ident(requirement.id, url_for('requirements.requirement', id=requirement.id, context=ctx_param)) if requirement.text else ui.ident(requirement.id) }}</td>
-      <td class="ui-requirement">{% if requirement.text %}{{ requirement | requirement_html | safe }}{% else %}<span class="ui-muted">Not in the requirements database</span>{% endif %}</td>
+      <td style="white-space: nowrap;" data-req-id>{{ ui.ident(requirement.id, url_for('requirements.requirement', id=requirement.id, context=ctx_param)) if requirement.text else ui.ident(requirement.id) }}
+        {%- if report %}{% set tone, word = COLORS[colors.get(requirement.id, "absent")] %}
+        <div class="req-in-report">{{ ui.badge(word, tone, outline=tone == "neutral") }}</div>{% endif %}</td>
+      <td class="ui-requirement" data-req-text>{% if requirement.text %}{{ requirement | requirement_html | safe }}{% else %}<span class="ui-muted">Not in the requirements database</span>{% endif %}</td>
       <td>
         {% if not workspace %}<span class="ui-muted">—</span>
         {% elif scripts %}<ul class="ui-plain-list">{% for s in scripts %}<li>{{ ui.ident(s, url_for('workspace.index', id=workspace, path=s), plain=True) }}{% if (s, requirement.id) in suspect %} <a href="{{ url_for('requirements.requirement', id=requirement.id, context=ctx_param) }}" title="The requirement's text changed since this script was reviewed">{{ ui.badge("suspect", tone="warning") }}</a>{% endif %}</li>{% endfor %}</ul>
@@ -41,5 +88,6 @@
     {% else %}
     {{ ui.empty_row("No requirements yet.", 4 if workspace else 3) }}
     {% endfor %}
+    {% if requirements %}<tr data-req-none hidden><td colspan="{{ 4 if workspace else 3 }}" class="ui-muted">No requirement here matches the search.</td></tr>{% endif %}
   {% endcall %}
 </form>

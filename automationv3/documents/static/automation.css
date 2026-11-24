@@ -590,3 +590,12 @@ html.ed-resizing, html.ed-resizing * { user-select: none; }
 .ed-con-snippets__list { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .ed-con-snippet { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-bottom: 1px solid var(--ui-rule); cursor: pointer; }
 .ed-con-snippet:hover { background: var(--ui-soft); }
+
+/* The requirements page: the selection's figures, the search, a row's state in the report picked */
+.req-summary { margin-bottom: 4px; }
+.req-summary .report-meter__bar { width: 100%; min-width: 80px; }
+.req-search { display: flex; align-items: center; gap: 8px; color: var(--ui-muted); }
+.req-search > .ui-input { flex: 1; min-width: 0; }
+.req-search__count { font-size: var(--ui-text-sm); white-space: nowrap; }
+.req-in-report { margin-top: 4px; }
+mark.req-hit { background: color-mix(in srgb, var(--ui-warning) 30%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
