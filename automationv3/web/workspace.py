@@ -109,8 +109,16 @@ def index(id):
     path = request.args.get("path")
     if path:  # a link to a file: it opens in a tab of its own
         tabs, active = (tabs if path in tabs else tabs + [path]), path
+    from_run = None
+    if re.fullmatch(r"[\w-]+", request.args.get("run", "")):  # back from a scratch run (its Edit)
+        from .reports import run_status
+        from_run = store.load_run(current_app.config["REPORTS_PATH"], scratch_service.SCRATCH,
+                                  request.args["run"])
+        if from_run is not None and from_run.get("workspace") != ws.id:
+            from_run = None
     return render_template(
         "workspace.html", workspaces=list(worktrees()), workspace=ws,
+        from_run=from_run, from_run_status=run_status(from_run) if from_run else None,
         report=target_report(), tabs=tabs, active_tab=active if active in tabs else None,
         editable=editor.editable(), editor_version=editor.script_version(),
         console=editor.editable() and console.console() is not None,
@@ -211,7 +219,23 @@ def changes(ws, files):
     return out
 
 
-def render_view(ws, node, errors=None, variation=None, files=None):
+def script_closure(ws, node):
+    """The closure of the script at `node`, or None if it isn't a script"""
+    relpath = str(node.relative_path)
+    if not is_binary(node.path) and is_script(relpath, node.path.read_text(encoding="utf-8")):
+        return resolve(ws.root, relpath)
+    return None
+
+
+def edited_in(ws, relpath, closure):
+    """The files of the script at `relpath` (and those its `closure`
+    loads) with edits that aren't checked in"""
+    edited = workspaces().edited(ws.id)
+    return [f for f in dict.fromkeys([relpath, *(closure.load_order if closure else [])])
+            if f in edited]
+
+
+def render_view(ws, node, errors=None, variation=None, files=None, at=None):
     """The script viewer. `variation` (a name the script declares) narrows
     the script to what that variation runs; None shows every variation.
     `files` shows the script in work (on disk, the default), as checked
@@ -219,12 +243,14 @@ def render_view(ws, node, errors=None, variation=None, files=None):
     that aren't checked in."""
     relpath = str(node.relative_path)
     files = files if files in VIEWS else scratch_service.IN_WORK
-    closure = None
-    if not is_binary(node.path) and is_script(relpath, node.path.read_text(encoding="utf-8")):
-        closure = resolve(ws.root, relpath)
-    edited = workspaces().edited(ws.id)
-    in_work = [f for f in dict.fromkeys([relpath, *(closure.load_order if closure else [])])
-               if f in edited]
+    closure = script_closure(ws, node)
+    # Finding the edited files is slow in a large repository: the in-work
+    # view shows without them and asks for its banner after (in_work below)
+    in_work = None
+    if files != scratch_service.IN_WORK:
+        in_work = edited_in(ws, relpath, closure)
+        if not in_work:
+            files = scratch_service.IN_WORK
     source, path = ws.root, node.path
     if files == scratch_service.CHECKED_IN and in_work:
         source = checked_in_root(ws.id)
@@ -241,13 +267,14 @@ def render_view(ws, node, errors=None, variation=None, files=None):
         if closure else None
     text = None
     diagnostics = diagnostic_views(closure, relpath) if closure else []
-    cards = file_hash = document = None
+    cards = file_hash = document = goto = None
     if files == scratch_service.IN_WORK and selected is None and not is_binary(path):
         # The file as it is on disk, whole: its cards, which a worktree can edit
         documents.ready()
         raw = editor.read(path)
         file_hash = editor.text_hash(raw)
         cards = editor.card_views(path, raw, diagnostics)
+        goto = editor.locate(path, raw, *at) if at else None
     else:
         try:
             document = render_file(path, selected.name if selected else None, diagnostics,
@@ -260,13 +287,14 @@ def render_view(ws, node, errors=None, variation=None, files=None):
         "partials/script_view.html",
         workspace=ws,
         path=relpath,
-        files=files if in_work else scratch_service.IN_WORK,
+        files=files,
         in_work=in_work,
         changes=changes(ws, in_work) if files == "changes" and in_work else None,
         live=sorted(live_environments()),
         document=document,
         text=text,
         cards=cards,
+        goto=goto,
         file_hash=file_hash,
         editable=editor.editable(),
         closure=closure,
@@ -303,8 +331,26 @@ def view(id):
             files=scratch_service.IN_WORK, in_work=[], closure=None, document=None, text=None,
             errors=[], diagnostics=[], live=[], variation=None, cards=[], file_hash="",
             editable=True, unsaved=True)
+    line = request.args.get("line", type=int)
     return render_view(ws, node, variation=request.args.get("variation"),
-                       files=request.args.get("files"))
+                       files=request.args.get("files"),
+                       at=(line, request.args.get("col", 0, type=int)) if line else None)
+
+
+@bp.route("/<path:id>/in-work", methods=["GET"])
+def in_work(id):
+    """The in-work view's banner: whether the script or a file it loads
+    has edits that aren't checked in (nothing if not)"""
+    ws = workspace_or_404(id)
+    node = node_or_404(ws, request.args.get("path", ""))
+    if not node.is_file():
+        return ""
+    relpath = str(node.relative_path)
+    return render_template("partials/in_work.html", workspace=ws, path=relpath,
+                           in_work=edited_in(ws, relpath, script_closure(ws, node)),
+                           files=scratch_service.IN_WORK,
+                           variation_name=request.args.get("variation") or None,
+                           target=request.args.get("report", ""))
 
 
 @bp.route("/<path:id>/snippets", methods=["GET"])

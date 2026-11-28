@@ -11,34 +11,7 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
-  // The workspace and report chosen on the page, kept in its address and
-  // in the subsystem links
-  (function () {
-    function chosen(name) {
-      var field = document.querySelector('#requirements [name="' + name + '"]');
-      return field ? field.value : null;
-    }
-    function keep(url) {
-      ["workspace", "report"].forEach(function (name) {
-        var value = chosen(name);
-        if (value === null) return;
-        if (value) url.searchParams.set(name, value);
-        else url.searchParams.delete(name);
-      });
-      return url;
-    }
-    document.addEventListener("click", function (event) {
-      var link = event.target.closest("[data-requirements-nav] a");
-      if (link) link.href = keep(new URL(link.href, window.location.href)).toString();
-    });
-    document.addEventListener("change", function (event) {
-      if (event.target.matches('#requirements [name="report"]')) {
-        history.replaceState(history.state, "", keep(new URL(window.location.href)));
-      }
-    });
-  })();
-</script>
+<script src="{{ url_for('static', filename='js/requirements.js') }}" defer></script>
 {% endblock %}
 
 {% block content %}
@@ -46,7 +19,7 @@
 {{ ui.page_header(selected_subsystem or selected_spec or "Requirements",
                   eyebrow="Subsystem" if selected_subsystem else ("Spec" if selected_spec else None),
                   mono=selected_subsystem or selected_spec,
-                  subtitle=(spec_title ~ ". " if spec_title else "") ~ "Pick requirements to queue every script that tests them.") }}
+                  subtitle=(spec_title ~ ". " if spec_title else "") ~ "Pick requirements to queue every script that tests them. Press / to search their text.") }}
 {% if selected_spec %}
 {% call ui.toolbar() %}
   {{ ui.button("Read " ~ selected_spec, href=spec_link(context, selected_spec), icon="file") }}

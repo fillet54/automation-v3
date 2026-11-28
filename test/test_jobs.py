@@ -1362,12 +1362,19 @@ class TestWorkerAgainstServer(unittest.TestCase):
         return self.http.get(f"/workspace/{self.branch}/view",
                              query_string={"path": path, **args}).get_data(True)
 
+    def banner(self, path):
+        """The in-work view's banner, which it asks for once it shows"""
+        return self.http.get(f"/workspace/{self.branch}/in-work",
+                             query_string={"path": path}).get_data(True)
+
     def test_the_viewer_shows_in_work_checked_in_or_the_changes(self):
-        self.assertNotIn("Edited", self.view("plain/pass.rst"))
+        self.assertNotIn("Edited", self.banner("plain/pass.rst"))
         self.edit("plain/pass.rst", FAILING)
         in_work = self.view("plain/pass.rst")
-        self.assertIn("Edited", in_work)
+        self.assertNotIn("Edited", in_work)  # not yet: the page asks for it
+        self.assertIn("/in-work?path=plain/pass.rst", in_work)
         self.assertIn("Verify", in_work)
+        self.assertIn("Edited", self.banner("plain/pass.rst"))
         checked_in = self.view("plain/pass.rst", files="checked in")
         self.assertNotIn("Verify", checked_in)
         changes = self.view("plain/pass.rst", files="changes")
@@ -1375,7 +1382,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
 
     def test_an_edited_core_marks_the_scripts_that_load_it(self):
         self.edit("LIB/core.rst", "(def limit 1)")
-        self.assertIn("LIB/core.rst", self.view("BRA/imports.rst"))
+        self.assertIn("LIB/core.rst", self.banner("BRA/imports.rst"))
 
     def test_scratch_runs_the_files_picked(self):
         self.edit("plain/pass.rst", FAILING)

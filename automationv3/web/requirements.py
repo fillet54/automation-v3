@@ -122,18 +122,60 @@ def list():
             known = {r.id for r in reqs}
             reqs += [models.Requirement(id) for id in sorted(linked) if id not in known]
 
+    suspect = script_suspects(conn, state)
+    target = request.args.get("report", "")
+    reports = [r for r in report_runs.reports_for(current_app.config.get("REPORTS_PATH"),
+                                                  state.workspace) if can_change(r)]
+    report = next((r for r in reports if r["id"] == target), None)
+    colors = report_colors(report) if report else {}
     return render_template(
         "requirements.html",
         requirements=reqs,
         linked=linked,
-        suspect=script_suspects(conn, state),
+        suspect=suspect,
+        summary=coverage(reqs, linked, suspect, colors if report else None),
+        report=report,
+        colors=colors,
         workspaces=state.workspaces,
         hx_request=request.headers.get("HX-Request", False),
-        reports=[r for r in report_runs.reports_for(current_app.config.get("REPORTS_PATH"),
-                                             state.workspace) if can_change(r)],
-        target=request.args.get("report", ""),
+        reports=reports,
+        target=target,
+        query=request.args.get("q", ""),
         **nav(conn, state, spec=spec, subsystem=subsystem),
     )
+
+
+def report_colors(report):
+    """requirement id -> how it stands in `report`: green, red, partial or
+    untested (tracked, but no script tests it yet); requirements the
+    report doesn't track aren't in it"""
+    from ..services.reports import rollup, store
+    root = current_app.config.get("REPORTS_PATH")
+    rows = rollup.combinations(report, store.list_runs(root, report["id"]), lambda run: "pending")
+    return {entry["id"]: entry["color"] for entry in rollup.requirement_rollup(report, rows)}
+
+
+def coverage(reqs, linked, suspect, colors=None):
+    """The figures above a selection of requirements: how many there are,
+    how many scripts test, how many have a suspect link, how many scripts
+    cite that the database doesn't have; with `colors` (report_colors), how
+    they stand in that report"""
+    ids = [r.id for r in reqs]
+    flagged = {requirement for _, requirement in suspect}
+    tested = sum(1 for id in ids if linked.get(id))
+    found = {
+        "total": len(ids),
+        "tested": tested,
+        "untested": len(ids) - tested,
+        "suspect": sum(1 for id in ids if id in flagged),
+        "unknown": sum(1 for r in reqs if not r.text),
+        "scripts": len({s for id in ids for s in linked.get(id, ())}),
+    }
+    if colors is not None:
+        states = [colors.get(id, "absent") for id in ids]
+        found["report"] = {state: states.count(state)
+                           for state in ("green", "red", "partial", "untested", "absent")}
+    return found
 
 
 def text_diff(before, after):
