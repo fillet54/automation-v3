@@ -5,6 +5,7 @@ the repository (its top, or a folder below it). Every other worktree of
 the repository has its workspace in the same folder: git finds them.
 """
 
+import threading
 from pathlib import Path, PurePosixPath
 
 from ..framework.paths import posix
@@ -117,8 +118,8 @@ def head_commit(root):
 def edited_files(root):
     """Paths (relative to `root`) whose files differ from what is checked
     in: modified, staged, deleted or new"""
-    found = repo.open_repo(root)
-    return repo.changed_paths(found, repo.prefix(root, found))
+    with repo.held(root) as found:  # kept open: a large index isn't read every time
+        return repo.changed_paths(found, repo.prefix(root, found))
 
 
 def committed_text(root, path):
@@ -167,10 +168,26 @@ class LocalWorktrees:
     def __init__(self, path, cache):
         self.path = Path(path)
         self.cache = Path(cache)
+        self._held = threading.local()
+
+    def hold(self):
+        """Until release(), on this thread, the worktrees are read once:
+        a web request asks for them several times, and on Windows opening
+        every worktree each time is slow"""
+        self._held.branches = None
+        self._held.on = True
+
+    def release(self):
+        self._held.on = False
+        self._held.branches = None
 
     def branches(self):
         """branch -> its scripts folder on disk"""
-        return find_worktrees(self.path)
+        if not getattr(self._held, "on", False):
+            return find_worktrees(self.path)
+        if self._held.branches is None:
+            self._held.branches = find_worktrees(self.path)
+        return dict(self._held.branches)
 
     def root(self, name):
         """The scripts folder of branch `name` as it is on disk, or None"""

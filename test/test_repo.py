@@ -148,6 +148,42 @@ class TestRepo(unittest.TestCase):
         git(self.top, "checkout", "-q", "--detach")
         self.assertEqual(current_branch(self.rvts), "HEAD")
 
+    def test_the_kept_open_repository_sees_what_git_does_outside(self):
+        """edited_files keeps the repository open (repo.held): an add, a
+        commit, a reset or a new branch made with git still shows"""
+        self.assertEqual(workspace.edited_files(self.rvts), set())
+        (self.rvts / "a.rst").write_text("changed\n")
+        self.assertEqual(workspace.edited_files(self.rvts), {"a.rst"})
+        git(self.top, "add", "--all")
+        self.assertEqual(workspace.edited_files(self.rvts), {"a.rst"})
+        git(self.top, "commit", "-q", "-m", "two")
+        self.assertEqual(workspace.edited_files(self.rvts), set())
+        git(self.top, "reset", "-q", "HEAD~1")  # the edit is back in work
+        self.assertEqual(workspace.edited_files(self.rvts), {"a.rst"})
+        git(self.top, "checkout", "-q", "--", ".")
+        git(self.top, "checkout", "-q", "-b", "other")
+        (self.rvts / "b.rst").write_text("b\n")
+        git(self.top, "add", "--all")
+        git(self.top, "commit", "-q", "-m", "three")
+        self.assertEqual(workspace.edited_files(self.rvts), set())
+        git(self.top, "checkout", "-q", "master")  # b.rst isn't in master
+        self.assertEqual(workspace.edited_files(self.rvts), set())
+        self.assertEqual(workspace.edited_files(self.rvts), self.cli_edited(self.rvts))
+
+    def test_a_request_reads_the_worktrees_once(self):
+        source = workspace.LocalWorktrees(self.rvts, self.tmp / "cache")
+        with mock.patch.object(workspace, "find_worktrees",
+                               wraps=workspace.find_worktrees) as found:
+            source.hold()
+            self.assertEqual(source.root("master"), self.rvts)
+            source.edited("master")
+            source.branches()
+            self.assertEqual(found.call_count, 1)
+            source.release()
+            source.branches()
+            source.branches()
+            self.assertEqual(found.call_count, 3)  # outside a request: every time
+
     def test_dirty(self):
         found = repo.open_repo(self.top)
         self.assertFalse(repo.is_dirty(found))

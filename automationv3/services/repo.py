@@ -5,7 +5,11 @@ asks several (which worktrees there are, what is edited, what is checked
 in). These answer the same questions without a process each.
 
 A Repository is opened for each call: opening one is cheap, and a
-pygit2 Repository shouldn't be shared between the server's threads.
+pygit2 Repository shouldn't be shared between the server's threads. The
+exception is held(), for the questions that read the index: a large
+repository's index takes long to read, so that Repository is kept open
+(and used by one thread at a time) and reads it again only when it
+changes on disk.
 Fetching and cloning stay with the git command (services/mirror.py), so
 the user's credential helpers and SSH setup keep working.
 """
@@ -16,6 +20,8 @@ import shutil
 import stat
 import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
 import pygit2
@@ -37,6 +43,31 @@ def open_repo(path):
         return pygit2.Repository(found)
     except pygit2.GitError as e:
         raise GitError(f"{path}: {e}") from None
+
+
+_held = {}  # repository folder -> (lock, Repository), see held()
+_held_lock = threading.Lock()
+
+
+@contextmanager
+def held(path):
+    """The repository `path` is in, kept open between calls; the caller
+    has it to itself until the with block ends. libgit2 keeps the index
+    it read and reads it again only when the index file changes, so a
+    status in a large repository doesn't parse the whole index each
+    time. Raises GitError if `path` isn't in a repository."""
+    found = pygit2.discover_repository(str(path))
+    if found is None:
+        raise GitError(f"{path} isn't in a git repository")
+    with _held_lock:
+        entry = _held.get(found)
+        if entry is None or not Path(found).is_dir():  # new, or its worktree was removed
+            try:
+                entry = _held[found] = (threading.Lock(), pygit2.Repository(found))
+            except pygit2.GitError as e:
+                raise GitError(f"{path}: {e}") from None
+    with entry[0]:
+        yield entry[1]
 
 
 def workdir(repo):
@@ -124,6 +155,9 @@ def _diff(repo, under, tree=None):
     options.flags = int(flags)
     options.context_lines = 0
     index = repo.index
+    # libgit2 reloads the index for a diff only when it isn't handed one:
+    # read it again if it changed on disk (held() keeps a Repository open)
+    index.read(False)
     found = ffi.new("git_diff **")
     with StrArray([under] if under else None) as paths:
         paths.assign_to(options.pathspec)

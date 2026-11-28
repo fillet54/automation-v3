@@ -90,6 +90,19 @@ def create_app(**config):
     app.register_blueprint(api.api, url_prefix="/api")
     app.teardown_appcontext(close_db)
 
+    # A request reads the worktrees once, however often it asks (see LocalWorktrees.hold)
+    @app.before_request
+    def hold_workspaces():
+        hold = getattr(app.config.get("WORKSPACES"), "hold", None)
+        if hold is not None:
+            hold()
+
+    @app.teardown_request
+    def release_workspaces(_error=None):
+        release = getattr(app.config.get("WORKSPACES"), "release", None)
+        if release is not None:
+            release()
+
     @app.route("/")
     def index():
         first = next(iter(app.config["WORKSPACES"].branches()), None)
