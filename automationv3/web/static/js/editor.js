@@ -985,6 +985,17 @@
   // server's completion, `how.path()` the file whose snippets to offer,
   // `how.prose()` whether the text is prose (only :req: ids complete there),
   // `how.more(word)` (optional) more options, as a Promise
+  // A requirement id picked in :req:`...`: the id, then its closing
+  // backtick, with the cursor after it. What is left of an id being
+  // retyped, up to a backtick already there, goes too.
+  function closeRequirement(view, completion, from, to) {
+    var rest = view.state.sliceDoc(to, view.state.doc.lineAt(to).to).match(/^[^`\s]*`/);
+    var end = rest ? to + rest[0].length : to;
+    var insert = completion.label + "`";
+    view.dispatch({ changes: { from: from, to: end, insert: insert },
+                    selection: { anchor: from + insert.length }, userEvent: "input.complete" });
+  }
+
   function completer(how) {
     return function (context) {
       var req = context.matchBefore(REQ_OPEN), valid = /^[^\s()\[\]{}"';,]*$/;
@@ -1008,6 +1019,7 @@
           return { label: item.label, type: TYPES[item.kind], detail: item.detail, info: item.documentation ? function () { return prose(item.documentation); } : null,
                    boost: 5 - Number((item.sortText || "5")[0]) };
         });
+        if (req) options.forEach(function (o) { o.apply = closeRequirement; });
         options = options.concat(got[2].filter(function (o) { return !seen[o.label]; })).concat(got[1].map(snippetOption));
         if (!options.length) return null;
         return { from: word.from, validFor: valid, options: options };
