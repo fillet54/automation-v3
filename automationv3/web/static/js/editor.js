@@ -810,12 +810,19 @@
           var found = text.line(position.line + 1);
           return Math.min(found.from + Math.max(position.character, 0), found.to);
         };
-        view.dispatch(window.CM.setDiagnostics(view.state, own.map(function (p) {
+        var marks = own.map(function (p) {
           var from = at(p.from), to = Math.max(at(p.to), from);
           if (to === from && to < text.length) to += 1;
           else if (to === from && from > 0) from -= 1;  // at the very end: mark what comes before
           return { from: from, to: to, severity: p.severity === 1 ? "error" : "warning", message: p.message };
-        })));
+        });
+        // Only when they changed: setting them closes the tooltip of the one
+        // being pointed at, and this runs after every hover and completion
+        var drawn = JSON.stringify(marks);
+        if (card._edit.marks !== drawn) {
+          card._edit.marks = drawn;
+          view.dispatch(window.CM.setDiagnostics(view.state, marks));
+        }
       }
       if (!own.length) return;
       list = el("ul", "ed-card__problems");
