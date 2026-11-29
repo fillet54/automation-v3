@@ -135,6 +135,13 @@ tr.report-target > td { background: color-mix(in srgb, var(--ui-accent) 8%, var(
 .ui-document table th { font-size: var(--ui-text-xs); font-weight: 600; color: var(--ui-muted); }
 .ui-document table p { margin: 0; }
 .ui-document table table { margin: 0; }
+/* the cases a script runs (its variations, a table block's rows): one style for both, a step up from data tables; names as text, symbols and values as code */
+.ui-document table.cases { font-size: var(--ui-text-sm); margin: 8px 0 14px; }
+.ui-document table.cases :is(th, td) { padding: 6px 22px 6px 0; }
+.ui-document table.cases :is(th, td):last-child { padding-right: 0; }
+.ui-document table.cases th { font-size: inherit; color: var(--ui-ink); font-weight: 500; border-bottom-color: var(--ui-rule-strong); }
+.ui-document table.cases th:not(:first-child) { font-family: var(--ui-font-mono); }
+.ui-document table.cases td:first-child { font-weight: 500; }
 
 /* collapsed definitions: the section, and lone definitions */
 .ui-defs { margin: 10px 0; border-top: 1px solid var(--ui-rule); border-bottom: 1px solid var(--ui-rule); }

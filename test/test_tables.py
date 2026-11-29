@@ -61,7 +61,7 @@ class TestReading(unittest.TestCase):
     def test_rows_render_as_a_table(self):
         rows, _ = views(rvt(ROWS + "\n(Wait 1)", "table"))
         self.assertIn(".. list-table:: For each row", rows.rst)
-        self.assertIn("* - ``two``", rows.rst)
+        self.assertIn("* - two\n", rows.rst)
 
     def test_the_check_knows_row_symbols_and_shapes(self):
         self.assertEqual(check(rvt(ROWS + "\n(Verify a = b)", "table")), ([], []))

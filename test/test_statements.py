@@ -91,7 +91,8 @@ class TestStatements(unittest.TestCase):
         (statement,) = views(rvt(
             '(variations "mode level" ["low" [:low 1] "high" [:high (+ 1 2)]])'))
         html = document_html(statement.rst)
-        self.assertIn("Variations</caption>", html)
+        self.assertNotIn("<caption", html)  # the Variations heading says what it is
+        self.assertIn('class="cases', html)
         for cell in ("mode", "level", "low", ":low", "high", ":high", "(+ 1 2)"):
             self.assertIn(cell, html)
         self.assertNotIn("code-block", statement.rst)
