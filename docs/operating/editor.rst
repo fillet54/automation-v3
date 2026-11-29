@@ -100,11 +100,18 @@ The source
 **Document** and **Source**, above an rst file, switch how it shows. The
 source is the whole file in one editor, as written: for what the cards
 don't make easy, such as moving several sections at once or fixing a block
-that can't be read. ``rvt`` blocks' code is highlighted as code. Unsaved
-edits go along when you switch, either way, and the tab stays in the view
-you left it in, after a save too. The source has no variation picker, and
-isn't checked as you type: the problems listed above it are the saved
-file's, and switching to Document checks your edits.
+that can't be read. ``rvt`` blocks' code is highlighted as code.
+
+The editor is always open: there is nothing to open or close, and what you
+type is the tab's edit at once (it shows as unsaved until it is the file's
+text again). **Ctrl+S** or **File → Save** saves it, and the cursor stays
+where it is; **Ctrl+Z** and **Ctrl+Shift+Z**, or Undo and Redo in the
+**⋯** menu, step through what you typed.
+
+Unsaved edits go along when you switch, either way, and the tab stays in
+the view you left it in. The source is checked as you type, as the cards
+are, with the same completion, hover and signature help; it has no
+variation picker.
 
 New scripts, clones and folders
 -------------------------------

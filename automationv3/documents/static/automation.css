@@ -607,3 +607,7 @@ html.ed-resizing, html.ed-resizing * { user-select: none; }
 .req-search__count { font-size: var(--ui-text-sm); white-space: nowrap; }
 .req-in-report { margin-top: 4px; }
 mark.req-hit { background: color-mix(in srgb, var(--ui-warning) 30%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+/* an rst file's source: one editor, always open, not a card being edited */
+.ed-doc .ed-card.is-source { background: none; border-color: transparent; margin: 0 -10px; }
+.ed-doc .ed-card.is-source .ed-cm { margin: 0; }
+.ed-doc .ed-card.is-source .ed-cm .cm-editor { min-height: 60vh; }

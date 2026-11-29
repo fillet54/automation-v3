@@ -8,7 +8,9 @@ import { EditorState, Compartment } from "@codemirror/state";
 import {
   EditorView, keymap, drawSelection, highlightSpecialChars, placeholder, tooltips, hoverTooltip,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth,
+} from "@codemirror/commands";
 import {
   StreamLanguage, bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle,
 } from "@codemirror/language";
@@ -142,5 +144,5 @@ function editor(parent, options) {
 
 export {
   editor, EditorState, EditorView, Compartment, keymap, autocompletion, linter, setDiagnostics,
-  hoverTooltip, snippet,
+  hoverTooltip, snippet, undo, redo, undoDepth, redoDepth,
 };

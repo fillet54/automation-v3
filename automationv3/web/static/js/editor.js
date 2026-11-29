@@ -12,14 +12,17 @@
 // before each change (typing inside an open card is CodeMirror's own).
 // An rst file shows as a document (its cards) or as its source (one card
 // of the whole file, open in an editor); a tab keeps which (st.mode), and
-// switching takes its edits along (web/editor.py: editor_convert).
+// switching takes its edits along (web/editor.py: editor_convert). The
+// source's editor is always open: what is typed is the tab's edit at once
+// (sourceTyped), compared with the file (st.sourceText); Save, Undo and
+// Redo act on it, and closing it is never asked for.
 (function () {
   "use strict";
 
   var root, ws, base, editable, consoleOn;
   var tabs = [];      // paths, in tab order
   var active = null;  // the active tab's path
-  var states = {};    // path -> {pane, loaded, dirty, conflict, baseHash, count, undo, redo, saved, mode}
+  var states = {};    // path -> {pane, loaded, dirty, conflict, baseHash, count, undo, redo, saved, mode, sourceText}
   var firstLoad = {}; // the view options the page was opened with, for its file
   var HISTORY = 100;  // undo steps kept per tab
 
@@ -247,9 +250,9 @@
     if (details) details.disabled = !(st && $("[data-ed-details-dialog]", st.pane));
     var snips = $(".ed-snippets", root);
     if (snips) { snips.hidden = !ready || !/\.rst$/.test(active || ""); snips.open = false; }
-    var undo = $("[data-ed-undo]", root), redo = $("[data-ed-redo]", root);
-    if (undo) undo.disabled = !(st && st.undo && st.undo.length);
-    if (redo) redo.disabled = !(st && st.redo && st.redo.length);
+    var undo = $("[data-ed-undo]", root), redo = $("[data-ed-redo]", root), typed = sourceEditor(active);
+    if (undo) undo.disabled = typed ? !window.CM.undoDepth(typed.state) : !(st && st.undo && st.undo.length);
+    if (redo) redo.disabled = typed ? !window.CM.redoDepth(typed.state) : !(st && st.redo && st.redo.length);
     var run = $("[data-ed-run-open]", root);
     if (run) {
       var head = st && $(".ed-head", st.pane);
@@ -440,6 +443,8 @@
     st.redo = [];
     all(".ed-card", doc).forEach(function (card) { card._card = JSON.parse(card.dataset.card); card.removeAttribute("data-card"); });
     st.saved = snapshot(doc);
+    // the file's text, as the server drew its source (what typing is compared with)
+    st.sourceText = isSource(doc) && cardsOf(doc).length ? cardsOf(doc)[0]._card.text || "" : "";
     var kept = editable && draft(path);
     if (kept && !!kept.source !== isSource(doc)) {  // drawn in the other view (htmx): the draft's wins
       doc.dataset.source = kept.source ? "true" : "false";
@@ -491,6 +496,27 @@
 
   function isSource(doc) { return !!doc && doc.dataset.source === "true"; }
 
+  // The CodeMirror view of a tab's source, if it shows its source
+  function sourceEditor(path) {
+    var doc = path && docOf(path), card = isSource(doc) && cardsOf(doc)[0];
+    return card && card._edit ? card._edit.view : null;
+  }
+
+  function bare(text) { return (text || "").replace(/\s+$/, ""); }
+
+  // Typing in the source is an edit to the tab straight away: unsaved
+  // when it isn't the file's text
+  function sourceTyped(card) {
+    var path = pathOf(card), st = states[path];
+    if (!st || !card._edit) return;
+    card._card = current(card);
+    var was = st.dirty;
+    st.dirty = !!st.isNew || bare(card._card.text) !== bare(st.sourceText);
+    if (st.dirty) keepDraft(path); else dropDraft(path);
+    if (was !== st.dirty) { say(""); drawTabs(); }
+    else drawActions();
+  }
+
   // The pane's Document/Source buttons show the tab's view
   function drawView(path) {
     var st = states[path];
@@ -527,6 +553,7 @@
       st.count = found.count;
       st.undo = [];
       st.redo = [];
+      st.sourceText = found.saved && found.saved.length ? found.saved[0].data.text || "" : "";
       if (found.saved && !st.isNew) {  // what the file on disk looks like in this view, for undo's "unchanged"
         var holder = el("div");
         restore(found.saved, holder);
@@ -651,6 +678,8 @@
   }
 
   function undo(path, again) {
+    var typed = sourceEditor(path);
+    if (typed) { (again ? window.CM.redo : window.CM.undo)(typed); typed.focus(); return; }
     var st = states[path], doc = docOf(path);
     if (!st || !doc || editing(doc).length) return;
     var from = again ? st.redo : st.undo, to = again ? st.undo : st.redo;
@@ -714,7 +743,8 @@
   // Tell the server what a tab's cards are now, if that changed
   function lspSync(path) {
     var st = states[path], doc = docOf(path);
-    if (!editable || !st || !doc || doc.dataset.plain === "true" || doc.dataset.editable !== "true") return Promise.resolve();
+    // an rst file's source is checked as its cards are; other text files aren't scripts
+    if (!editable || !st || !doc || (doc.dataset.plain === "true" && !isSource(doc)) || doc.dataset.editable !== "true") return Promise.resolve();
     var cards = cardsOf(doc).map(function (c) { return dataOf(c, true); });
     var sent = JSON.stringify([cards, st.count]), order = walkCards(doc);
     if (lsp.sent[path] === sent) {
@@ -1080,9 +1110,10 @@
     var data = card._card, rvt = data.kind === "rvt", path = pathOf(card);
     var edit = el("div", "ed-card__edit");
     if (rvt && data.title) edit.appendChild(el("div", "ed-card__title", data.title));
+    var whole = isSource(card.closest("[data-ed-doc]"));
     var holder = el("div", "ed-cm");
     edit.appendChild(holder);
-    var bottom = foot(edit, rvt);
+    var bottom = whole ? null : foot(edit, rvt);
     card.appendChild(edit);
     card.classList.add("is-editing");
     function done() { closeCard(card, true); return true; }
@@ -1090,21 +1121,22 @@
     var signature = el("div", "ed-signature");
     signature.hidden = true;
     edit.insertBefore(signature, bottom);
-    var whole = isSource(card.closest("[data-ed-doc]"));
     var view = window.CM.editor(holder, {
       text: rvt ? data.code || "" : data.text || "",
       language: rvt ? "rvt" : whole ? "rst" : null,
       placeholder: rvt ? "(Verify ...)" : whole ? "The file, as reStructuredText" : "Text, as reStructuredText",
-      keys: [{ key: "Mod-Enter", run: done }, { key: "Escape", run: done }]
+      keys: (whole ? [] : [{ key: "Mod-Enter", run: done }, { key: "Escape", run: done }])
         .concat(rvt && consoleOn ? [{ key: "Shift-Enter", run: function (v) { return runAtCursor(card, v); } }] : []),
       extensions: [window.CM.autocompletion({ override: [completions(card)] }), window.CM.hoverTooltip(hovers(card))],
-      onMove: rvt ? function (moved) { clearTimeout(signing); signing = setTimeout(function () { sign(card, moved, signature); }, 150); } : null,
+      onMove: rvt || whole ? function (moved) { clearTimeout(signing); signing = setTimeout(function () { sign(card, moved, signature); }, 150); } : null,
       onChange: function () {  // the language server checks what is typed, once typing pauses
+        if (whole) sourceTyped(card);
         clearTimeout(typing);
         typing = setTimeout(function () { if (card._edit && states[path]) lspSync(path); }, 300);
       },
     });
     card._edit = { view: view, element: edit, isNew: !!isNew };
+    if (whole) { card.classList.add("is-source"); drawActions(); }
     view.focus();
     lspSync(path);
   }
@@ -1165,6 +1197,7 @@
   function closeCard(card, commit) {
     var edit = card._edit, path = pathOf(card);
     if (!edit) return Promise.resolve();
+    if (isSource(card.closest("[data-ed-doc]"))) return Promise.resolve();  // always open: already the tab's
     var data = card._card, next = current(card);
     var changed = !same(shownOf(data), shownOf(next));
     var empty = data.kind !== "rvt" && !next.text.trim();
@@ -1510,6 +1543,17 @@
       if (!response.ok) { say("Couldn't save (" + response.status + ")"); return false; }
       dropDraft(path);
       st.dirty = false;
+      var typed = isSource(doc) && !st.isNew && cardsOf(doc)[0];
+      if (typed && typed._edit) {  // the source stays open where it is: the file is now what it holds
+        return response.json().then(function (found) {
+          st.baseHash = doc.dataset.hash = found.hash || "";
+          st.sourceText = typed._card.text || "";
+          st.count = 1;
+          say("Saved");
+          drawTabs();
+          return true;
+        });
+      }
       if (/(^|\/)snippets\.rst$/.test(path)) snippetCache = {};
       if (st.isNew) refreshTree();
       return load(path).then(function () { if (active === path) say("Saved"); return true; });
@@ -1660,7 +1704,7 @@
       st.checking = false;
       doc = docOf(path);
       if (!found || !doc || (found.hash || "") === doc.dataset.hash) return;
-      if (!st.dirty && !editing(doc).length) { load(path); return; }
+      if (!st.dirty && (!editing(doc).length || isSource(doc))) { load(path); return; }
       doc.dataset.hash = found.hash || "";
       st.conflict = true;
       showConflict(path);
