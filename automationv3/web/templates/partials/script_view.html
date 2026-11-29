@@ -11,7 +11,7 @@
   {% set queueable = closure and not closure.errors %}
   <div class="ed-head"{% if not queueable %} data-ed-run-why="{{ 'Fix its errors first: it can\'t run as it is' if closure else 'Only scripts run' }}"{% endif %}>
   {{ ui.breadcrumbs(crumbs) }}
-  {% if closure and closure.variations %}
+  {% if closure and closure.variations and not source_view %}
     <div class="ed-head__variations">
       {%- if closure.variations and closure.variations | length <= 5 %}
       {% set items = [] %}
@@ -30,6 +30,14 @@
       {%- endif %}
     </div>
   {% endif %}
+  {%- if path.endswith(".rst") and not view_files %}
+  {#- The file as its cards, or as its source (one editor): editor.js switches, with any edits #}
+  <div class="ed-head__view">
+    {{ ui.segmented([
+         {"label": "Document", "active": not source_view, "attrs": {"data-ed-view": "document"}},
+         {"label": "Source", "active": source_view, "attrs": {"data-ed-view": "source"}}], label="View") }}
+  </div>
+  {%- endif %}
   </div>
 
   {% if queueable %}
@@ -187,7 +195,8 @@
   {% if unsaved %}<p class="ui-muted ed-unsaved">This file isn't on disk yet: Save writes it.</p>{% endif %}
   {#- The file as its cards (web/editor.py): static/js/editor.js makes them editable in a worktree #}
   <article class="ui-doc ui-document ed-doc" data-ed-doc data-path="{{ path }}" data-hash="{{ file_hash }}"
-           data-count="{{ cards | length }}" data-plain="{{ 'false' if path.endswith('.rst') else 'true' }}"
+           data-count="{{ cards | length }}" data-plain="{{ 'false' if path.endswith('.rst') and not source_view else 'true' }}"
+           data-source="{{ 'true' if source_view else 'false' }}"
            data-editable="{{ 'true' if editable else 'false' }}" data-variations="{{ (variation_names or []) | tojson | forceescape }}"
            {%- if goto %} data-goto="{{ goto | tojson | forceescape }}"{% endif %}>
     {%- for card in cards recursive %}

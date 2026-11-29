@@ -6,6 +6,11 @@ the cards it shows, edited or not, and sends them all back to save: a
 card that wasn't edited comes back with the source it was cut from, so
 the file is rebuilt with only the edited cards rewritten.
 
+An rst file can also be edited as its source: the whole file as one
+card of source (`source`), as any other text file is. A tab switches
+between the two with its edits (convert), as one file's cards or the
+other.
+
 A save names the hash of the file the cards were cut from. If the file
 on disk is another by then (a checkout, another editor), the save is
 refused (409) unless it is forced.
@@ -77,10 +82,10 @@ def disk_hash(path):
         return None
 
 
-def file_cards(path, text):
-    """The cards of a file's text: an rst file's sections and blocks, any
-    other text file as one card of source"""
-    if path.suffix == ".rst":
+def file_cards(path, text, source=False):
+    """The cards of a file's text: an rst file's sections and blocks
+    (unless `source`), any other text file as one card of source"""
+    if path.suffix == ".rst" and not source:
         return card_model.split(text)
     if not text:
         return []
@@ -166,12 +171,14 @@ def drafted(path, relative, text):
     return {"path": str(relative), "count": len(found), "cards": views(found, plain)}
 
 
-def card_views(path, text, diagnostics=()):
-    """views() of the cards of a file's text, each card's data as JSON"""
+def card_views(path, text, diagnostics=(), source=False):
+    """views() of the cards of a file's text (as its source, if
+    `source`), each card's data as JSON"""
     def as_json(found):
         return [{**view, "data": json.dumps(view["data"]), "children": as_json(view["children"])}
                 for view in found]
-    return as_json(views(file_cards(path, text), path.suffix != ".rst", diagnostics))
+    plain = source or path.suffix != ".rst"
+    return as_json(views(file_cards(path, text, source), plain, diagnostics))
 
 
 def locate(path, text, line, col=0):
@@ -563,6 +570,26 @@ def register(bp, workspace_or_404, node_or_404):
         """The hash of the file on disk, to tell when it changed"""
         _, node = target(id)
         return jsonify(hash=disk_hash(node.path))
+
+    @bp.route("/<path:id>/editor/convert", methods=["POST"])
+    def editor_convert(id):
+        """The cards sent (an rst file's, edits and all) as the cards of
+        the other view: `to` "source" (the file as one card) or
+        "document" (its sections and blocks). With them, the file on
+        disk's cards in that view, and whether the text differs from it."""
+        _, node = target(id)
+        data = body()
+        if node.path.suffix != ".rst" or data.get("to") not in ("source", "document"):
+            abort(400)
+        source = data["to"] == "source"
+        mine = sent_text(data)
+        theirs = read(node.path) if node.is_file() else None
+        found = file_cards(node.path, mine, source)
+        documents.ready()
+        return jsonify(cards=views(found, source), count=len(found),
+                       saved=views(file_cards(node.path, theirs, source), source)
+                       if theirs is not None else None,
+                       edited=mine != theirs)
 
     @bp.route("/<path:id>/editor/diff", methods=["POST"])
     def editor_diff(id):

@@ -164,6 +164,7 @@ tr.report-target > td { background: color-mix(in srgb, var(--ui-accent) 8%, var(
 .ed-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-height: 28px; }
 .ed-head > nav { flex: none; }
 .ed-head .ui-crumbs { margin: 0; }
+.ed-head__view { margin-left: auto; }
 .ed-head__unsaved { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: var(--ui-text-sm); color: var(--ui-muted); }
 .ed-head__unsaved .ui-btn { padding-block: 2px; }
 

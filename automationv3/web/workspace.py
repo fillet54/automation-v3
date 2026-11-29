@@ -235,9 +235,10 @@ def edited_in(ws, relpath, closure):
             if f in edited]
 
 
-def render_view(ws, node, errors=None, variation=None, files=None, at=None):
+def render_view(ws, node, errors=None, variation=None, files=None, at=None, as_source=False):
     """The script viewer. `variation` (a name the script declares) narrows
     the script to what that variation runs; None shows every variation.
+    `as_source` shows an rst file in work as its source, one card.
     `files` shows the script in work (on disk, the default), as checked
     in, or the changes between them, when it or a file it loads has edits
     that aren't checked in."""
@@ -273,8 +274,9 @@ def render_view(ws, node, errors=None, variation=None, files=None, at=None):
         documents.ready()
         raw = editor.read(path)
         file_hash = editor.text_hash(raw)
-        cards = editor.card_views(path, raw, diagnostics)
-        goto = editor.locate(path, raw, *at) if at else None
+        as_source = as_source and path.suffix == ".rst"
+        cards = editor.card_views(path, raw, diagnostics, as_source)
+        goto = editor.locate(path, raw, *at) if at and not as_source else None
     else:
         try:
             document = render_file(path, selected.name if selected else None, diagnostics,
@@ -294,6 +296,7 @@ def render_view(ws, node, errors=None, variation=None, files=None, at=None):
         document=document,
         text=text,
         cards=cards,
+        source_view=bool(as_source and cards is not None),
         goto=goto,
         file_hash=file_hash,
         editable=editor.editable(),
@@ -334,6 +337,7 @@ def view(id):
     line = request.args.get("line", type=int)
     return render_view(ws, node, variation=request.args.get("variation"),
                        files=request.args.get("files"),
+                       as_source=request.args.get("source") == "1",
                        at=(line, request.args.get("col", 0, type=int)) if line else None)
 
 

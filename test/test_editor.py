@@ -79,6 +79,62 @@ class TestEditor(unittest.TestCase):
         self.assertIn('<h1 class="ed-heading">Brakes</h1>', html)
         self.assertIn("Checks the brakes.", html)
 
+    def test_a_script_shows_as_its_source(self):
+        html = self.view(source="1")
+        (card,) = page_cards(html)
+        self.assertEqual((card["kind"], card["source"]), ("source", SCRIPT))
+        self.assertIn('data-source="true"', html)
+        self.assertIn('data-plain="true"', html)
+        self.assertIn('aria-pressed="true" data-ed-view="source"', html)
+        self.assertIn('data-source="false"', self.view())
+
+    def test_the_source_has_no_variation_picker(self):
+        self.script.write_text(SCRIPT.replace(
+            "Steps\n-----", '.. rvt::\n\n   (variations "x" ["a" [1] "b" [2]])\n\nSteps\n-----'))
+        self.assertIn('aria-label="Variation"', self.view())
+        self.assertNotIn('aria-label="Variation"', self.view(source="1"))
+
+    def test_saving_the_source(self):
+        edited = SCRIPT.replace("(def target 60)", "(def target 75)")
+        response = self.save([{"kind": "source", "source": None, "text": edited}],
+                             hash=editor.text_hash(SCRIPT), count=1)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.script.read_text(), edited)
+
+    def convert(self, cards, to, count):
+        response = self.client.post("/workspace/master/editor/convert",
+                                    query_string={"path": "BRA/brakes.rst"},
+                                    json={"cards": cards, "to": to, "count": count})
+        self.assertEqual(response.status_code, 200, response.get_data(True))
+        return response.json
+
+    def test_switching_views_takes_the_edits_along(self):
+        found = page_cards(self.view())
+        found[1] = {"kind": "rvt", "source": None, "index": None, "code": "(def target 70)",
+                    "definitions": True, "variations": []}
+        source = self.convert(found, "source", 4)
+        (card,) = [c["data"] for c in source["cards"]]
+        self.assertIn("(def target 70)", card["text"])
+        self.assertTrue(source["edited"])
+        self.assertEqual([c["data"]["source"] for c in source["saved"]], [SCRIPT])
+        back = self.convert([card], "document", source["count"])
+        self.assertEqual([c["data"]["kind"] for c in back["cards"]],
+                         ["prose", "rvt", "prose", "rvt"])
+        self.assertEqual(back["cards"][1]["data"]["code"], "(def target 70)")
+        self.assertEqual(back["count"], 4)
+
+    def test_switching_unedited_views_says_so(self):
+        found = page_cards(self.view())
+        self.assertFalse(self.convert(found, "source", 4)["edited"])
+        (card,) = page_cards(self.view(source="1"))
+        self.assertFalse(self.convert([card], "document", 1)["edited"])
+
+    def test_only_rst_files_switch(self):
+        response = self.client.post("/workspace/master/editor/convert",
+                                    query_string={"path": "notes.txt"},
+                                    json={"cards": [], "to": "document"})
+        self.assertEqual(response.status_code, 400)
+
     def test_a_variation_or_the_checked_in_view_is_not_cards(self):
         self.script.write_text(SCRIPT + "\nMore.\n")
         self.assertNotIn("data-ed-doc", self.view(files="checked in"))

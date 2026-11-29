@@ -10,13 +10,16 @@
 // draft), so a reload, or anything that redraws the pane, brings them
 // back. Each tab has one undo history: snapshots of its cards, taken
 // before each change (typing inside an open card is CodeMirror's own).
+// An rst file shows as a document (its cards) or as its source (one card
+// of the whole file, open in an editor); a tab keeps which (st.mode), and
+// switching takes its edits along (web/editor.py: editor_convert).
 (function () {
   "use strict";
 
   var root, ws, base, editable, consoleOn;
   var tabs = [];      // paths, in tab order
   var active = null;  // the active tab's path
-  var states = {};    // path -> {pane, loaded, dirty, conflict, baseHash, count, undo, redo, saved}
+  var states = {};    // path -> {pane, loaded, dirty, conflict, baseHash, count, undo, redo, saved, mode}
   var firstLoad = {}; // the view options the page was opened with, for its file
   var HISTORY = 100;  // undo steps kept per tab
 
@@ -143,7 +146,7 @@
   function keepDraft(path) {
     var st = states[path], doc = docOf(path);
     if (!st || !doc) return;
-    putDraft(path, { hash: st.baseHash, count: st.count, cards: serialize(doc) });
+    putDraft(path, { hash: st.baseHash, count: st.count, cards: serialize(doc), source: isSource(doc) });
   }
 
   // Tabs
@@ -402,7 +405,10 @@
     st.loaded = true;
     if (!st.pane.firstElementChild) st.pane.appendChild(el("div", "ui-row ui-muted", "Loading " + path));
     var report = $("#target-report");
+    var kept = draft(path);
+    if (kept) st.mode = kept.source ? "source" : "document";  // a draft opens in its own view
     var params = Object.assign({ report: report && report.value }, options || {});
+    if (st.mode === "source") { params.source = "1"; delete params.variation; }
     return fetch(url(path, "view", params)).then(function (response) {
       if (response.status === 404) throw new Error(path + " isn't in this workspace any more.");
       if (!response.ok) throw new Error("Couldn't open " + path + " (" + response.status + ").");
@@ -435,6 +441,13 @@
     all(".ed-card", doc).forEach(function (card) { card._card = JSON.parse(card.dataset.card); card.removeAttribute("data-card"); });
     st.saved = snapshot(doc);
     var kept = editable && draft(path);
+    if (kept && !!kept.source !== isSource(doc)) {  // drawn in the other view (htmx): the draft's wins
+      doc.dataset.source = kept.source ? "true" : "false";
+      doc.dataset.plain = kept.source ? "true" : "false";
+      st.saved = null;
+    }
+    st.mode = isSource(doc) ? "source" : "document";
+    drawView(path);
     if (kept) {
       doc.textContent = "";
       restore(kept.cards, doc);
@@ -449,6 +462,7 @@
     if (editable && doc.dataset.editable === "true") {
       decorateAll(doc);
       if (doc.dataset.plain === "true" && !cardsOf(doc).length) doc.appendChild(decorate(section({ kind: "source", source: null, index: null, text: "" }, "")));
+      if (isSource(doc) && cardsOf(doc).length) openCard(cardsOf(doc)[0]);  // the source is for editing
     }
     lspSync(path);
     drawTabs();
@@ -471,6 +485,63 @@
     card.classList.remove("is-flashing");
     void card.offsetWidth;
     card.classList.add("is-flashing");
+  }
+
+  // Document or source
+
+  function isSource(doc) { return !!doc && doc.dataset.source === "true"; }
+
+  // The pane's Document/Source buttons show the tab's view
+  function drawView(path) {
+    var st = states[path];
+    if (!st) return;
+    all("[data-ed-view]", st.pane).forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.edView === st.mode ? "true" : "false");
+    });
+  }
+
+  // Show a tab's rst file as a document or as its source. Unsaved edits
+  // go along: the server builds the file from the cards and cuts it again
+  // for the other view, and says whether that still differs from disk.
+  function switchView(path, to) {
+    var st = states[path], doc = docOf(path);
+    if (!st || st.mode === to && doc) return;
+    var typing = doc && editing(doc).some(function (c) { return c._edit && !same(shownOf(c._card), shownOf(current(c))); });
+    if (!doc || !(st.dirty || typing)) {
+      st.mode = to;
+      return load(path, {});
+    }
+    say("Switching");
+    return post(url(path, "editor/convert"), {
+      to: to, count: st.count, cards: cardsOf(doc).map(function (c) { return dataOf(c); }),
+    }).then(function (response) {
+      if (!response.ok) return Promise.reject(new Error(String(response.status)));
+      return response.json();
+    }).then(function (found) {
+      editing(doc).forEach(finish);
+      closeMenu();
+      all(":scope > .ed-card, :scope > .ed-empty", doc).forEach(function (node) { node.remove(); });
+      doc.dataset.source = to === "source" ? "true" : "false";
+      doc.dataset.plain = to === "source" ? "true" : "false";
+      st.mode = to;
+      st.count = found.count;
+      st.undo = [];
+      st.redo = [];
+      if (found.saved && !st.isNew) {  // what the file on disk looks like in this view, for undo's "unchanged"
+        var holder = el("div");
+        restore(found.saved, holder);
+        st.saved = snapshot(holder);
+      }
+      restore(found.cards, doc);
+      decorateAll(doc);
+      st.dirty = st.isNew || found.edited;
+      if (st.dirty) keepDraft(path); else dropDraft(path);
+      drawView(path);
+      drawTabs();
+      lspSync(path);
+      say("");
+      if (to === "source" && editable && doc.dataset.editable === "true" && cardsOf(doc).length) openCard(cardsOf(doc)[0]);
+    }).catch(function () { say("Couldn't switch: the server didn't answer"); });
   }
 
   function section(data, html) {
@@ -1019,10 +1090,11 @@
     var signature = el("div", "ed-signature");
     signature.hidden = true;
     edit.insertBefore(signature, bottom);
+    var whole = isSource(card.closest("[data-ed-doc]"));
     var view = window.CM.editor(holder, {
       text: rvt ? data.code || "" : data.text || "",
-      language: rvt ? "rvt" : null,
-      placeholder: rvt ? "(Verify ...)" : "Text, as reStructuredText",
+      language: rvt ? "rvt" : whole ? "rst" : null,
+      placeholder: rvt ? "(Verify ...)" : whole ? "The file, as reStructuredText" : "Text, as reStructuredText",
       keys: [{ key: "Mod-Enter", run: done }, { key: "Escape", run: done }]
         .concat(rvt && consoleOn ? [{ key: "Shift-Enter", run: function (v) { return runAtCursor(card, v); } }] : []),
       extensions: [window.CM.autocompletion({ override: [completions(card)] }), window.CM.hoverTooltip(hovers(card))],
@@ -1884,6 +1956,8 @@
     if (shown) { reveal(shown.dataset.edReveal, Number(shown.dataset.line)); return; }
     if (target.closest("[data-ed-discard]")) { askDiscard(active); return; }
     if (target.closest("[data-ed-details]")) { showPaneDialog("[data-ed-details-dialog]"); return; }
+    var viewing = target.closest("[data-ed-view]");
+    if (viewing && active) { switchView(active, viewing.dataset.edView); return; }
     if (target.closest("[data-ed-run-open]")) { showPaneDialog("[data-ed-run-dialog]"); return; }
     if (target.closest("[data-ed-from-run-close]")) { $("[data-ed-from-run]", root).remove(); return; }
     var pick = target.closest("[data-ed-vars]");
