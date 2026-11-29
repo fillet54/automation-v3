@@ -9,16 +9,29 @@ Variations
 Declaring variations
 --------------------
 
-A script declares its variations once, with the symbols they bind and one row
-per variation: a display name and the values.
+A script declares its variations once, in its Variations section, with the
+symbols they bind and one row per variation: a display name and the values.
+Its UUT section then starts the UUT the variation's way:
 
-.. code-block:: clojure
+.. code-block:: rst
 
-   (variations "mission start"
-     ["standard from PDI"       [:standard :pdi]
-      "standard from high gate" [:standard :high-gate]
-      "extended from PDI"       [:extended :pdi]
-      "extended from high gate" [:extended :high-gate]])
+   Variations
+   ----------
+
+   .. rvt::
+
+      (variations "mission start"
+        ["standard from PDI"       [:standard :pdi]
+         "standard from high gate" [:standard :high-gate]
+         "extended from PDI"       [:extended :pdi]
+         "extended from high gate" [:extended :high-gate]])
+
+   UUT
+   ---
+
+   .. rvt::
+
+      (uut :lm {:mission mission :start start})
 
 Here every run binds ``mission`` and ``start``. Values are kept as forms
 and evaluated when the script runs, so they can use definitions from the
@@ -38,10 +51,10 @@ ends the flight). Each variation is queued, run, reported and rolled up on
 its own.
 
 A variation is not a version. The version is what is installed, the UUT's
-software (here, a Luminary rope); a variation is how one run sets it up. A
-precondition checks the unit is set up the variation's way, and its heal
-boots it so, which lets runs of the same variation reuse a unit already set
-up (see :doc:`preconditions`).
+software (here, a Luminary rope); a variation is how one run sets it up. The
+``uut`` start options say the variation's way, and the UUT keeps a unit
+already started so, which lets runs of the same variation reuse it (see
+:ref:`uut-start`).
 
 When the cases can run one after the other on the unit as it is, use a
 **table** instead: an ``rvt`` block with the ``:table:`` option runs its steps
@@ -155,7 +168,10 @@ The selector under the breadcrumbs defaults to **All**. With **All**, the page
 shows everything, and blocks limited to some variations say so ("Only for
 extended"). Selecting one variation hides everything that doesn't apply to it
 and rolls definitions up, so the page reads as exactly the test that variation
-runs. The selection is kept in the URL, so you can link to it.
+runs. The variations table and the Variations heading go too, as the
+selector names the variation; that variation's definitions and prose stay
+where they were. A run's page reads the same way. The selection is kept in
+the URL, so you can link to it.
 
 **Details** lists the variations as a table of their values.
 

@@ -19,12 +19,9 @@ Every mission and start point a script flies, one variation each.
 Boots the LM for the variation, unless it already is, so runs of the
 same variation can share a flight.
 
-.. rvt:: Precondition: LM booted
+.. rvt:: LM booted for the variation
 
-   (Precondition "LM booted for the variation's mission, at its start point"
-     (lm-ready? mission start)
-     :heal "Boot the variation's mission at its start point"
-     (boot mission start))
+   (uut :lm {:mission mission :start start})
 
 Flying
 ------

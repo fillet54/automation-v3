@@ -41,6 +41,16 @@ reported. The outcome is "fail" if an assertion came out false, and
 "error" if something raised: a block, or the script's own code (an
 unknown name, a definition that couldn't be evaluated).
 
+Before any statement, the UUTs are started as the script's (uut ...)
+declaration asks, when the caller (a worker) gives `start`: each UUT's
+options map is evaluated in the script's env (definitions and variation
+symbols bound) and handed to start(name, options, given), which returns
+what it did ("kept", "started", or None if it did nothing), reported as
+a uut_start event. This is the script's first precondition: a UUT that
+can't be started that way (uut.StartRejected) ends the script as a
+failed precondition does, "released" when probing, else "blocked"; one
+that raises anything else makes it an "error".
+
 Preconditions run like steps: the check, then (if it failed and there
 is one) the heal and the check again. A check holds only if nothing in
 it failed and its value is truthy. Each of these is reported as a
@@ -69,6 +79,7 @@ from .language import (
     is_step,
     parse_precondition,
     parse_table,
+    parse_uuts,
     parse_variations,
 )
 from .steps import (
@@ -162,16 +173,64 @@ def _copied(statement):
 
 
 def execute_script(text, observer, script=None, env=None, mode="normal",
-                   variation=None):
+                   variation=None, uuts=(), start=None):
     """Run the statements of `text` in order, as `variation` (a name) if
-    given.
+    given, after starting the `uuts` declared ([(name, options form or
+    None)], see declared_uuts) through `start`, if given (see the top).
 
     Returns "pass", "fail", "error", "blocked", "incomplete" (it passed
     as far as it is written), or (in probe mode) "released".
     """
     env = env if env is not None else new_env()
     with context.running(env), context.cleanups() as registered:
-        return _execute(text, observer, script, env, mode, variation, registered)
+        return _execute(text, observer, script, env, mode, variation, registered,
+                        uuts if start is not None else (), start)
+
+
+def plain(value):
+    """An evaluated edn value as plain Python, for a plugin: keywords and
+    symbols as their names, maps as dicts, vectors and lists as lists"""
+    if isinstance(value, edn.Symbol):
+        return value.qualified
+    if isinstance(value, dict):
+        return {plain(k): plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [plain(v) for v in value]
+    if isinstance(value, (set, frozenset)):
+        return {plain(v) for v in value}
+    return value
+
+
+def start_uuts(uuts, env, start, observer, mode="normal"):
+    """Start each of `uuts` ([(name, options form or None)]) through
+    `start`, each reported as a uut_start event. Returns None if every
+    one is started as asked, else the script's outcome: "blocked" (or
+    "released" in probe mode) if one was rejected, "error" if one
+    raised."""
+    from .uut import StartRejected
+    for name, form in uuts:
+        details = dict(uut=name, options=edn.writes(form) if form is not None else "")
+        started = time.monotonic()
+        try:
+            options = {}
+            if form is not None:
+                with running_statement(Runtime(observer, None)):
+                    value = lisp.eval(form, env)
+                details["options"] = edn.writes(value)
+                options = plain(value)
+            action = start(name, options, form is not None)
+        except StartRejected as e:
+            notify(observer, "uut_start", passed=False, rejected=True, message=str(e),
+                   duration=elapsed(started), **details)
+            return "released" if mode == "probe" else "blocked"
+        except Exception as e:
+            notify(observer, "uut_start", passed=False, message=error_line(e),
+                   stderr=traceback.format_exc(), duration=elapsed(started), **details)
+            return "error"
+        if action is not None:
+            notify(observer, "uut_start", passed=True, action=action,
+                   duration=elapsed(started), **details)
+    return None
 
 
 class _Unfailing:
@@ -221,11 +280,11 @@ def run_cleanups(registered, observer):
     return ok
 
 
-def _execute(text, observer, script, env, mode, variation, registered):
+def _execute(text, observer, script, env, mode, variation, registered, uuts, start):
     statements = read(text, script)
     try:
         outcome, placeholders = _run_statements(statements, observer, script, env, mode,
-                                                variation)
+                                                variation, uuts, start)
     except BaseException:
         with contextlib.suppress(Exception):  # what is being raised says more
             run_cleanups(registered, observer)
@@ -238,8 +297,11 @@ def _execute(text, observer, script, env, mode, variation, registered):
     return outcome
 
 
-def _run_statements(statements, observer, script, env, mode, variation):
+def _run_statements(statements, observer, script, env, mode, variation, uuts, start):
     observer.on_procedure_begin(script=script, statements=len(statements), mode=mode)
+    stopped = start_uuts(uuts, env, start, observer, mode) if uuts else None
+    if stopped is not None:
+        return stopped, 0
     return run_statements(statements, observer, script, env, mode, variation)
 
 
@@ -432,6 +494,21 @@ def variation_values(env, variation):
     }
 
 
+def declared_uuts(files, load_order, imports=()):
+    """[(name, options form or None)] as the closure's (uut ...)
+    declaration gives them: the last in the core.rst chain or the
+    script (imports declare nothing), as closure.resolve reads it"""
+    files, load_order, imports = _named(files, load_order, imports)
+    found = []
+    for path in load_order:
+        if path in imports:
+            continue
+        for statement in read(files[path], path):
+            if head(statement.form) == "uut":
+                found = parse_uuts(statement.form)
+    return found
+
+
 def find_variation(text, name):
     for statement in source.statements(source.parse(text)):
         form = statement.form
@@ -444,13 +521,15 @@ def find_variation(text, name):
 
 
 def execute_closure(files, load_order, observer, imports=(), variation=None,
-                    bindings=None, mode="normal", clock=None):
+                    bindings=None, mode="normal", clock=None, start=None):
     """Load the core.rst files in order, then run the script (last).
 
     With `variation` (a name), that variation's symbols are bound before
     the script runs. `bindings` (name -> value) are bound too, e.g. the
     handles scripts use to reach their UUTs. `clock` is the run's clock
-    (see clock.py), by default the wall clock.
+    (see clock.py), by default the wall clock. `start(name, options,
+    given)` starts each declared UUT first (see the top); without it no
+    UUT is started.
     """
     files, load_order, imports = _named(files, load_order, imports)
     env = build_env(files, load_order, imports, variation)
@@ -459,6 +538,7 @@ def execute_closure(files, load_order, observer, imports=(), variation=None,
     if variation is not None:
         values = variation_values(env, find_variation(files[script], variation))
         env.update({edn.Symbol(symbol): value for symbol, value in values.items()})
+    uuts = declared_uuts(files, load_order, imports) if start is not None else ()
     with clocks.keeping(clock):
         return execute_script(files[script], observer, script=script, env=env,
-                              mode=mode, variation=variation)
+                              mode=mode, variation=variation, uuts=uuts, start=start)

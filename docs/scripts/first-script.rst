@@ -23,12 +23,18 @@ Your first script
 
       (def settle-s 1)
 
+   UUT
+   ---
+
+   .. rvt::
+
+      (uut :lm {:mission :standard :start :pdi :crew :manual})
+
    Steps
    -----
 
    .. rvt::
 
-      (boot-for :standard :pdi :manual)
       (Proceed)
       (RunFor settle-s)
       (Verify deca.throttle = full-throttle)
@@ -59,10 +65,13 @@ The title
    Marks a block that only defines things. The web app shows it collapsed,
    and it may only appear before the first step. See :doc:`definitions`.
 
+UUT
+   ``(uut :lm {...})`` says how the script needs the lunar module started:
+   a standard mission at powered descent initiation, with the script as its
+   crew. The worker starts it that way before the first step, or keeps it if
+   it already is (see :ref:`uut-start`).
+
 Steps
-   ``(boot-for :standard :pdi :manual)`` calls a function defined in a
-   ``core.rst``: it boots the lunar module for a standard mission at
-   powered descent initiation, with the script as its crew.
    ``(Proceed)`` and ``(RunFor ...)`` are the lunar module plugin's
    BuildingBlocks, and ``(Verify ...)`` is the core one. Each is reported as
    a step with its own pass/fail badge and duration. See :doc:`steps`.
@@ -70,7 +79,7 @@ Steps
 Where things come from
 ----------------------
 
-``boot-for``, ``deca`` (the descent engine's control, a connector) and
+``deca`` (the descent engine's control, a connector) and
 ``full-throttle`` aren't defined in this script. They come from the
 ``core.rst`` files in the script's folder and every folder above it (see
 :ref:`core-chain`). ``lm``, the handle the root ``core.rst``'s functions
@@ -81,8 +90,29 @@ use, is bound to the UUT the script tests, declared there:
    (uut :lm)
    (environments :sim :lms)
 
-A script can override those declarations with its own ``(environments ...)``
-or ``(uut ...)``.
+A script overrides those declarations with its own ``(environments ...)`` or
+``(uut ...)``, as this one does to give the start options.
+
+Sections
+--------
+
+The headings are for the reader; the code runs the same under any of them.
+The convention, in this order:
+
+Requirements
+   The ``:req:`` list, and any ``:definitions:`` and ``(import ...)``.
+Variations
+   The ``(variations ...)`` table, the definitions that differ by
+   variation, and prose about them (see :doc:`variations`).
+UUT
+   The ``(uut ...)`` declaration with its start options, and
+   ``(environments ...)`` if the script narrows them.
+Preconditions
+   Any further ``Precondition`` (see :doc:`preconditions`).
+Steps
+   The procedure.
+
+Leave out the sections a script doesn't need.
 
 What is a script, and what isn't
 --------------------------------

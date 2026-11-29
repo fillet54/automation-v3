@@ -11,15 +11,22 @@ directory, so every run on that environment sees the same LM. Booting
 to a start point after PDI flies there with the nominal crew; the result
 is cached in the work directory, keyed by everything that shapes the
 flight, so the next boot to the same point is a file read.
+
+A script's start options are boot settings (see model/sim.py), e.g.
+(uut :lm {:mission :extended :start :high-gate :crew :manual}). A
+flight still where it was booted, booted as those settings would boot
+it (the ones left out at their defaults), is kept. Settings under
+:on-start are used when the LM really boots, and never compared.
 """
 
 import hashlib
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
-from automationv3.framework.uut import UUT, LocalBuild, Version
+from automationv3.framework.uut import KEPT, STARTED, UUT, LocalBuild, StartRejected, Version
 
 from .model import missions as M
 from .model import rope as R
@@ -113,12 +120,34 @@ class LunarModule(UUT):
         self.save(env, {"installed": {"id": version.id, "digest": version.digest},
                         "rope": self.rope(version), "flight": None, "wall": None})
 
-    def start(self, version, env):
-        """Boot fresh: a standard mission at PDI, with the nominal crew"""
+    ON_START = "on-start"
+
+    def start(self, version, env, options, fresh=False):
+        """Boot for the script's settings (none: a standard mission at
+        PDI with the nominal crew), unless the flight is already booted
+        with them and hasn't moved since"""
+        settings = {k: v for k, v in options.items() if k != self.ON_START}
+        on_start = options.get(self.ON_START) or {}
+        if not fresh and self.started_with(version, env, settings, ignore=set(on_start)):
+            return KEPT
         state = self.load(env)
-        state["flight"] = self.boot(state["rope"], {}, env)
-        state["wall"] = None
+        try:
+            state["flight"] = self.boot(state["rope"], {**settings, **on_start}, env)
+        except sim.BootRejected as e:
+            raise StartRejected(str(e)) from None
+        state["wall"] = time.time() if getattr(env, "pace", None) else None
         self.save(env, state)
+        return STARTED
+
+    def started_with(self, version, env, settings, ignore=()):
+        """True if the flight was booted as `settings` would boot it
+        (settings in `ignore` aside) and hasn't moved since"""
+        handle = self.handle(version, env)
+        if not handle.booted() or not handle.at_start():
+            return False
+        wanted = sim.configuration(settings)
+        booted = handle._read(lambda s: s["config"])
+        return all(booted.get(k) == v for k, v in wanted.items() if k not in ignore)
 
     def boot(self, rope, config, env):
         """A flight booted for `config`; raises sim.BootRejected if the

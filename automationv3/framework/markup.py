@@ -105,12 +105,14 @@ def mapping(data, caption=None):
                  caption, header=False)
 
 
-def table(headers, rows, caption=None, header=True):
+def table(headers, rows, caption=None, header=True, classes=None):
     """A list-table with a header row (unless not `header`); cells are
-    rst, or values written with `cell`"""
+    rst, or values written with `cell`. `classes` style it."""
     lines = [f".. list-table:: {escape_text(caption) if caption else ''}".rstrip()]
     if header:
         lines.append("   :header-rows: 1")
+    if classes:
+        lines.append(f"   :class: {classes}")
     lines.append("")
     for row in ([headers] if header else []) + [list(r) for r in rows]:
         for n, item in enumerate(row):

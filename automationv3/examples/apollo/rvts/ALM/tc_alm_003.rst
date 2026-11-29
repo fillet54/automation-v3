@@ -19,16 +19,21 @@ Requirements
 2. :req:`LGC-PRP-002`
 3. :req:`LM-PRP-003`
 
+Variations
+----------
+
 .. rvt::
 
    (variations "mission"
      ["standard" [:standard]
       "extended" [:extended]])
 
-   (Precondition "LM at low gate for the variation's mission, flown by the script"
-     (lm-ready-for? mission :low-gate :manual)
-     :heal "Boot the variation's mission at low gate with a manual crew"
-     (boot-for mission :low-gate :manual))
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission mission :start :low-gate :crew :manual})
 
 Steps
 -----

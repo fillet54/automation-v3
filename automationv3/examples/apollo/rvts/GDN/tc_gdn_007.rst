@@ -13,12 +13,12 @@ Requirements
 ------------
 1. :req:`MSN-003`
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM at high gate"
-     (lm-ready? :standard :high-gate)
-     :heal "Boot a standard mission at high gate"
-     (boot :standard :high-gate))
+   (uut :lm {:mission :standard :start :high-gate})
 
 Steps
 -----

@@ -125,7 +125,7 @@ class RouteTest(unittest.TestCase):
         found = self.get("LND/tc_lnd_001.rst").get_json()["snippets"]
         names = [s["name"] for s in found]
         self.assertEqual(names[0], "Land and check")  # LND's own come first
-        self.assertIn("Precondition: LM booted", names)
+        self.assertIn("LM booted for the variation", names)
         first = found[0]
         self.assertEqual(first["path"], "LND/snippets.rst")
         self.assertIn("#{descent}", first["code"])

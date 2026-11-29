@@ -8,12 +8,12 @@ Requirements
 ------------
 1. :req:`LGC-DSK-002`
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM at PDI, the DSKY left to the script"
-     (lm-ready-for? :standard :pdi :manual)
-     :heal "Boot a standard mission at PDI with a manual crew"
-     (boot-for :standard :pdi :manual))
+   (uut :lm {:mission :standard :start :pdi :crew :manual})
 
 Steps
 -----

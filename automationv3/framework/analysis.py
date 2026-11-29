@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from . import edn, lisp, source, steps
 from .block import all_blocks, block_names, candidates, documented, unimplemented, usage_of
 from .language import (
-    DECLARATIONS, DEFINITIONS, DIRECTIVES, PRECONDITION, head, is_text, name_of,
+    DECLARATIONS, DEFINITIONS, DIRECTIVES, PRECONDITION, head, is_text, name_of, parse_uuts,
     parse_precondition, parse_table,
 )
 
@@ -299,6 +299,10 @@ class Analyzer:
                     names.available.add(definition.name)
                 else:
                     self.error(f"{name} needs a name: ({name} name ...)", form)
+            elif name == "uut":  # its start options are evaluated when the script runs
+                for _, options in parse_uuts(form):
+                    if options is not None:
+                        self.expression(options, names, frozenset(), eager=True)
             elif name in DIRECTIVES:
                 continue
             elif name == PRECONDITION:

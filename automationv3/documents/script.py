@@ -22,6 +22,10 @@ cards, each with its steps' results in it, filled in as the run goes.
 For one variation, what that variation doesn't run is left out, and the
 definitions section is rolled up into one: each name's last definition
 that applies (the one that wins), where the first definitions block is.
+Without the variations table (`variations` false: a run's page, or the
+script narrowed to one variation), the script's Variations heading goes
+too, as the page names the variation already; what is left of its
+section (that variation's prose and definitions) stays where it is.
 """
 
 import functools
@@ -91,6 +95,15 @@ def diagnostic(d):
     return Rst("\n".join(lines) + "\n")
 
 
+VARIATIONS_HEADING = "variations"
+
+
+def is_variations_heading(heading):
+    """True for the conventional heading of a script's variations
+    section (see docs/scripts/first-script.rst)"""
+    return heading is not None and heading.strip().lower() == VARIATIONS_HEADING
+
+
 def applies(variations, variation):
     return variation is None or not variations or variation in variations
 
@@ -121,6 +134,8 @@ class Writer:
             return self.variant(card)
         if card.kind == card_model.RVT:
             return self.block(card.node)
+        if not self.variations and is_variations_heading(card.heading):
+            return card_model.without_heading(card.text)
         return card.text
 
     def variant(self, card):
@@ -132,14 +147,16 @@ class Writer:
         return block("scoped variant", f"*Only for* {only}", [body]) if body else ""
 
     def block(self, node):
-        if not applies(node.variations, self.variation):
-            return ""
         found = self.of_block.get(node.key, [])
         definitions = node.is_definitions
         if definitions and self.rolled is not None:
+            # rolled up where the first definitions block is, even if
+            # that block is for other variations
             if node.key != self.first:
                 return ""
             found = self.rolled
+        elif not applies(node.variations, self.variation):
+            return ""
         shown = [(s, self.item(s)) for s in found]
         shown = [(s, rst) for s, rst in shown if rst]
         if not shown:

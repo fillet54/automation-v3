@@ -172,6 +172,41 @@ class TestExampleSet(unittest.TestCase):
             ("CFG/tc_cfg_002.rst", "sim", None): "fail",
         })
 
+    def starts(self, report_id, script, variation=None):
+        """[(mode, uut_start event)] of the runs of `script`, in order"""
+        runs = sorted((r for r in store.list_runs(self.root, report_id)
+                       if r["script"] == script and (r.get("variation") or {}).get("name")
+                       == variation), key=lambda r: r.get("started") or "")
+        return [(r.get("mode"), e) for r in runs
+                for e in store.read_events(self.root, report_id, r["id"])
+                if e["kind"] == "uut_start"]
+
+    def test_a_uut_started_as_a_script_asks_is_kept_for_the_next(self):
+        """Two scripts asking for a standard LM at high gate: the first
+        starts it fresh (force mode) and flies it, so the next, warm,
+        boots it again; left booted as asked and unmoved, it is kept"""
+        report_id = self.queue("LUM210", script=["ABT/tc_abt_002.rst", "GDN/tc_gdn_007.rst",
+                                                 "ABT/tc_abt_003.rst"])
+        self.assertIsNotNone(self.worker.work_once())
+        self.assertIsNotNone(self.worker.work_once())
+        lm, sim = self.worker.host.uuts["lm"], self.worker.host.environments.get("sim")
+        lm.start(lm.installed_version(sim), sim,
+                 {"mission": "standard", "start": "high-gate"}, fresh=True)
+        self.assertIsNotNone(self.worker.work_once())
+        found = [(e["action"], e["options"]) for script in
+                 ("ABT/tc_abt_002.rst", "GDN/tc_gdn_007.rst", "ABT/tc_abt_003.rst")
+                 for _, e in self.starts(report_id, script)]
+        self.assertEqual([action for action, _ in found], ["started", "started", "kept"])
+        self.assertIn(":start :high-gate", found[0][1])
+
+    def test_a_start_the_version_rejects_is_reported(self):
+        report_id = self.queue("LUM099", script=["GDN/tc_gdn_003.rst"])
+        self.run_all()
+        (_, event), = self.starts(report_id, "GDN/tc_gdn_003.rst", "extended")[-1:]
+        self.assertEqual((event["uut"], event["passed"], event.get("rejected")),
+                         ("lm", False, True))
+        self.assertIn("extended", event["message"])
+
     def test_the_lms_only_script_is_planned_but_not_run_in_sim(self):
         closure = resolve(RVTS, "DSKY/tc_dsky_004.rst")
         self.assertEqual(closure.environments, ["lms"])

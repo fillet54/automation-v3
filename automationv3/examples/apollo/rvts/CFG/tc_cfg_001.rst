@@ -9,11 +9,14 @@ engine.
 .. note::
 
    With LUM099, the variations with an extended load are blocked: the
-   precondition's heal can't boot a load that rope doesn't accept.
+   lunar module can't start with a load that rope doesn't accept.
 
 Requirements
 ------------
 1. :req:`LGC-CFG-001`
+
+Variations
+----------
 
 .. rvt::
 
@@ -23,12 +26,13 @@ Requirements
       "standard load on an extended LM"  [:standard :extended true]
       "extended load on a standard LM"   [:extended :standard true]])
 
-   (Precondition "LM at PDI with the variation's load and vehicle"
-     (and (.at_start lm :pdi)
-          (= (Read lgc.config.mission) load)
-          (= (Read lgc.config.vehicle) vehicle))
-     :heal "Boot the variation's load on its vehicle, with a manual crew"
-     (StartLM {:mission load :vehicle vehicle :crew :manual}))
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission load :vehicle vehicle :start :pdi
+             :on-start {:crew :manual}})
 
 Steps
 -----

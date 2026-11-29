@@ -7,7 +7,16 @@ run in order. The others:
   at the top level of core.rst files and scripts, never inside another
   form, so every name a script uses is known before it runs.
 - Declarations, `(uut :name)` and `(environments :name ...)`, say what
-  a script tests and where it can run.
+  a script tests and where it can run. A UUT's name may be followed by
+  a map of options, what state the script needs it started in::
+
+      (uut :lm {:mission mission :start :pdi})
+
+  The map is a form, evaluated when the script runs (so it may use
+  definitions and variation symbols), and handed to the UUT plugin's
+  start, which keeps the UUT as it is if it is already started that
+  way, else starts it (see uut.py). It acts as the script's first
+  precondition.
 - `(import folder)` loads the definitions of another folder's core.rst.
 - `variations` declares, once per script, the variations it runs as::
 
@@ -81,6 +90,28 @@ def is_step(form):
     """True for a form that runs as a step (Preconditions included):
     a list that is neither a directive nor a definition"""
     return isinstance(form, list) and head(form) not in DIRECTIVES | DEFINITIONS
+
+
+def parse_uuts(form, errors=None, where=""):
+    """[(name, options form or None)] of a (uut ...) declaration: each
+    UUT's name, optionally followed by a map of its start options.
+    Problems are added to `errors`, if given."""
+    found = []
+    for item in form[1:]:
+        if isinstance(item, edn.Map):
+            if not found or found[-1][1] is not None:
+                if errors is not None:
+                    errors.append(f"{where}uut options must follow a UUT's name: "
+                                  f"{edn.writes(form)}")
+                continue
+            found[-1] = (found[-1][0], item)
+        elif isinstance(item, (list, edn.Vector)):
+            if errors is not None:
+                errors.append(f"{where}uut takes names, each optionally followed by a map "
+                              f"of start options, not {edn.writes(item)}")
+        else:
+            found.append((name_of(item), None))
+    return found
 
 
 def name_of(value):

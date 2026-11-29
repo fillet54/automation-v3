@@ -15,13 +15,15 @@ The kernel borrows a Host (the local worker's), so its UUTs are the
 same ones the worker runs jobs on; whoever makes a kernel keeps the
 worker off them meanwhile (Worker.borrow).
 
-- open: attach to the UUTs as they are when the versions asked for are
-  installed, else install and start them fresh, as force mode does;
-  then build the env.
+- open: build the env, then attach to the UUTs as they are when the
+  versions asked for are installed (starting those the script gives
+  start options for, unless they were started compatibly: a warm run),
+  else install them and start them fresh, as force mode does.
 - reset: release what is held (the cleanups of SetFixedValue and
   such), and build the env again from the files as they are now. The
   UUTs aren't touched.
-- restart: reset, then install (if needed) and start every UUT fresh.
+- restart: reset, then install (if needed) and start every UUT fresh,
+  with the script's start options.
 - release: run the cleanups only.
 - stop: the command running stops at its next check (context.Stopped);
   the kernel goes on.
@@ -44,7 +46,7 @@ from ...framework import clock as clocks
 from ...framework import closure as closures
 from ...framework import context, edn, executor, source
 from ...framework.language import PRECONDITION, head, is_definition, is_step, parse_precondition
-from .worker import handles, install_uuts, versions_installed
+from .worker import handles, install_uuts, starter, versions_installed
 
 CARD = "<card>"  # the path a card's statements are read as
 MAX_LINES = 2000  # transcript lines kept
@@ -480,8 +482,8 @@ class Kernel:
     def _do(self, command):
         kind = command.kind
         if kind == "open":
-            self._start_uuts(fresh=False, command=command)
             self._build(command)
+            self._start_uuts(fresh=False, command=command)
         elif kind == "reset":
             self._release(command)
             self._refresh(command.details.get("text"))
@@ -490,8 +492,8 @@ class Kernel:
         elif kind == "restart":
             self._release(command)
             self._refresh(command.details.get("text"))
-            self._start_uuts(fresh=True, command=command)
             self._build(command)
+            self._start_uuts(fresh=True, command=command)
         elif kind == "release":
             self._release(command, say_none=True)
         elif kind == "card":
@@ -512,20 +514,26 @@ class Kernel:
         self.closure = self._resolve()
 
     def _start_uuts(self, fresh, command):
-        env = self.host.environments.get(self.environment)
+        """Start the UUTs as a run would (worker.starter), with the
+        script's start options evaluated in the env built"""
         if not fresh and versions_installed(self.host, self.environment, self.versions):
             self.start = "warm"
             shown = ", ".join(f"{n} {v.id}" for n, v in self.versions.items())
             self.add_line(command, "note", f"attached to {shown or 'the environment'} "
                           f"as it is, in {self.environment}")
-            return
-        installed = install_uuts(self.host, self.environment, self.versions)
-        for name, version in self.versions.items():
-            self.host.uuts[name].start(version, env)
-        self.start = "fresh"
-        shown = ", ".join(f"{n} {v['id']} ({v['action']})" for n, v in installed.items())
-        self.add_line(command, "note", f"started {shown or 'nothing'} fresh in "
-                      f"{self.environment}")
+        else:
+            fresh = True
+            installed = install_uuts(self.host, self.environment, self.versions)
+            self.start = "fresh"
+            shown = ", ".join(f"{n} {v['id']} ({v['action']})" for n, v in installed.items())
+            self.add_line(command, "note", f"installed {shown or 'nothing'} in "
+                          f"{self.environment}")
+        found = self.closure
+        uuts = executor.declared_uuts(found.files, found.load_order, found.imports)
+        env = self.env if self.env is not None else executor.new_env()
+        with clocks.keeping(self.clock), context.running(env), context.stopping(None):
+            executor.start_uuts(uuts, env, starter(self.host, self.environment, self.versions,
+                                                   fresh), _Started(self, command))
 
     def _build(self, command):
         """The env, as a run builds it: the closure's definitions, the UUT
@@ -775,6 +783,20 @@ class Kernel:
     def _said_stopped(self, command):
         if self.stop_event.is_set():
             self.add_line(command, "note", "stopped")
+
+
+class _Started:
+    """Reports the UUTs' start as transcript lines"""
+
+    def __init__(self, kernel, command):
+        self.kernel, self.command = kernel, command
+
+    def on_uut_start(self, uut, passed, options="", action="", message="", **kw):
+        shown = f"{uut} {options}".strip()
+        if passed:
+            self.kernel.add_line(self.command, "note", f"{shown}: {action}")
+        else:
+            self.kernel.add_line(self.command, "fail", f"{shown}: {message}")
 
 
 class _Released:

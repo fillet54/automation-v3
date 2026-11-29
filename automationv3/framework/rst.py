@@ -172,10 +172,12 @@ def variations_rst(form):
     variations = parse_variations("", form, errors)
     if errors or not variations:
         return None
+    # No caption: the script's Variations heading says what it is. The
+    # names read as text, the values as the code they are.
     return markup.table(
         ["Variation", *variations[0].symbols],
-        [[v.name, *v.forms] for v in variations],
-        caption="Variations",
+        [[markup.escape_text(v.name), *v.forms] for v in variations],
+        classes="cases",
     )
 
 
@@ -185,8 +187,9 @@ def table_rst(form):
     rows = parse_table("", form, errors)
     if errors or not rows:
         return None
-    return markup.table(["Case", *rows[0].symbols], [[r.name, *r.forms] for r in rows],
-                        caption="For each row")
+    return markup.table(["Case", *rows[0].symbols],
+                        [[markup.escape_text(r.name), *r.forms] for r in rows],
+                        caption="For each row", classes="cases")
 
 
 def precondition_rst(form):

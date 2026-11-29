@@ -9,6 +9,9 @@ Requirements
 ------------
 1. :req:`MSN-001`
 
+Variations
+----------
+
 .. rvt::
 
    (variations "seed"
@@ -18,11 +21,12 @@ Requirements
       "seed 4" [4]
       "seed 5" [5]])
 
-   (Precondition "LM at high gate, with the variation's seed"
-     (and (lm-ready? :standard :high-gate)
-          (= (.get (.config lm) :seed) seed))
-     :heal "Boot at high gate with the variation's seed"
-     (StartLM {:mission :standard :start :high-gate :seed seed}))
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission :standard :start :high-gate :seed seed})
 
 Steps
 -----

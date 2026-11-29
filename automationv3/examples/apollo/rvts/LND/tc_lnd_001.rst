@@ -13,6 +13,9 @@ Requirements
 3. :req:`LM-LDG-001`
 4. :req:`LM-LDG-002`
 
+Variations
+----------
+
 .. rvt::
 
    (variations "mission start"
@@ -20,11 +23,6 @@ Requirements
       "standard from high gate" [:standard :high-gate]
       "extended from PDI"       [:extended :pdi]
       "extended from high gate" [:extended :high-gate]])
-
-   (Precondition "LM booted for the variation's mission, at its start point"
-     (lm-ready? mission start)
-     :heal "Boot the variation's mission at its start point"
-     (boot mission start))
 
 .. rvt-variant::
    :variations: standard from PDI, standard from high gate
@@ -37,6 +35,13 @@ Requirements
 
    An extended mission is heavier, with more propellant, and flies a 25°
    approach into a site among mountains, as Apollo 15 to 17 did.
+
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission mission :start start})
 
 Steps
 -----
