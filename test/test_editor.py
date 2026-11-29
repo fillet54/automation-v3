@@ -135,6 +135,18 @@ class TestEditor(unittest.TestCase):
                                     json={"cards": [], "to": "document"})
         self.assertEqual(response.status_code, 400)
 
+    def test_errors_and_warnings_are_counted_by_the_breadcrumbs(self):
+        html = self.view()
+        self.assertNotIn("data-ed-findings", html)  # nothing to say
+        self.script.write_text(SCRIPT.replace("(Verify target = 60)", "(Verify targt = 60)"))
+        html = self.view()
+        self.assertNotIn("ui-alert", html)  # no banner above the document
+        self.assertIn('aria-label="1 error"', html)
+        dialog = html[html.index("data-ed-findings-dialog"):]
+        dialog = dialog[:dialog.index("</dialog>")]
+        self.assertIn("targt", dialog)
+        self.assertIn("can't be queued", dialog)
+
     def test_a_variation_or_the_checked_in_view_is_not_cards(self):
         self.script.write_text(SCRIPT + "\nMore.\n")
         self.assertNotIn("data-ed-doc", self.view(files="checked in"))

@@ -2012,6 +2012,7 @@
     if (shown) { reveal(shown.dataset.edReveal, Number(shown.dataset.line)); return; }
     if (target.closest("[data-ed-discard]")) { askDiscard(active); return; }
     if (target.closest("[data-ed-details]")) { showPaneDialog("[data-ed-details-dialog]"); return; }
+    if (target.closest("[data-ed-findings]")) { showPaneDialog("[data-ed-findings-dialog]"); return; }
     var viewing = target.closest("[data-ed-view]");
     if (viewing && active) { switchView(active, viewing.dataset.edView); return; }
     if (target.closest("[data-ed-run-open]")) { showPaneDialog("[data-ed-run-dialog]"); return; }

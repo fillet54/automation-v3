@@ -946,7 +946,8 @@ class TestWorkerAgainstServer(unittest.TestCase):
 
         # Static analysis: shown by the statement, with the name marked
         page = self.http.get(f"/workspace/{self.branch}/view?path=plain/unknown.rst")
-        self.assertIn(b"This script can&#39;t be queued", page.data)
+        self.assertIn(b'aria-label="1 error, 1 warning"', page.data)  # counted by the breadcrumbs
+        self.assertIn(b"can't be queued until they are fixed", page.data)  # in its dialog
         inline = page.data.split(b'class="diagnostic error')[1]
         self.assertIn(b"unknown name nope", inline)
         self.assertRegex(inline, rb"\| +\^\^\^\^")  # the name marked
