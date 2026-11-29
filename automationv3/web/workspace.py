@@ -2,7 +2,7 @@
 as its cards (see editor.py) to read and, in a worktree, to edit"""
 
 import difflib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from pathlib import Path
 import re
@@ -10,7 +10,7 @@ import re
 from flask import Blueprint, current_app, g, jsonify, render_template, request, abort
 
 from ..framework import edn, snippets
-from ..framework.closure import is_script, resolve
+from ..framework.closure import CORE, core_closure, is_script, resolve
 from ..framework.source import has_rvt
 from ..framework.excerpt import excerpt
 from ..services.reports import runs as report_runs
@@ -199,6 +199,18 @@ def diagnostic_views(closure, path):
     return views
 
 
+def core_diagnostic_views(root, relpath):
+    """diagnostic_views of the core.rst at `relpath`, checked in its chain
+    as the scripts below it see it (closure.core_closure): its own only"""
+    try:
+        closure = core_closure(root, relpath)
+    except Exception:  # a file of the chain is unreadable: its scripts say so
+        return []
+    own = [d for d in closure.diagnostics
+           if ((d.span.source if d.span is not None else None) or d.path) == relpath]
+    return diagnostic_views(replace(closure, diagnostics=own), relpath)
+
+
 def written_values(variation):
     """A Variation's value forms, as written"""
     return [edn.writes(form) for form in variation.forms]
@@ -267,7 +279,12 @@ def render_view(ws, node, errors=None, variation=None, files=None, at=None, as_s
     selected = next((v for v in closure.variations if v.name == variation), None) \
         if closure else None
     text = None
-    diagnostics = diagnostic_views(closure, relpath) if closure else []
+    if closure:
+        diagnostics = diagnostic_views(closure, relpath)
+    elif Path(relpath).name == CORE and path is not None and path.is_file():
+        diagnostics = core_diagnostic_views(source, relpath)
+    else:
+        diagnostics = []
     cards = file_hash = document = goto = None
     if files == scratch_service.IN_WORK and selected is None and not is_binary(path):
         # The file as it is on disk, whole: its cards, which a worktree can edit

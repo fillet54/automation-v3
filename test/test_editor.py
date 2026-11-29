@@ -147,6 +147,13 @@ class TestEditor(unittest.TestCase):
         self.assertIn("targt", dialog)
         self.assertIn("can't be queued", dialog)
 
+    def test_a_core_shows_its_own_problems(self):
+        (self.rvts / "BRA" / "core.rst").write_text(
+            "Brakes\n======\n\n.. rvt::\n\n   (def pad 2)\n   (defn floor [x] x)\n")
+        html = self.view("BRA/core.rst")
+        self.assertIn('aria-label="1 warning"', html)
+        self.assertIn("floor shadows the builtin floor", html)
+
     def test_each_form_of_a_card_is_marked_with_its_lines(self):
         """For the page to put a problem right after its form: the lines
         of the card's code each form's element covers, from 0"""

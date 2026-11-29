@@ -159,7 +159,7 @@ Errors and completion as you type
 files and the files they load; picking one shows the card it is in. The
 file tree counts the problems of each file too.
 
-While a script is open, a language server checks it as its cards make it,
+While a script or a ``core.rst`` is open, a language server checks it as its cards make it,
 unsaved edits included, a moment after you stop typing. It reports what a
 script's page reports: unknown names, wrong calls, code that can't be read.
 
@@ -168,6 +168,9 @@ script's page reports: unknown names, wrong calls, code that can't be read.
 - Every card lists each problem right after the form it is in, and the tab
   counts the errors. A form folded away (in a titled block, or a
   definitions section) marks its fold with a dot.
+- A ``core.rst`` is checked on its own too, as the scripts in its folder
+  see it: its definitions with the names of the ``core.rst`` files above
+  it.
 - A ``core.rst`` open in another tab is checked with: break a definition
   there and the scripts that use it say so before anything is saved.
 
