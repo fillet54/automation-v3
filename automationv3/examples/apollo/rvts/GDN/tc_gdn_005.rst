@@ -10,12 +10,12 @@ Requirements
 1. :req:`LGC-GDN-005`
 2. :req:`LGC-GDN-006`
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM at low gate, crew hands off"
-     (lm-ready-for? :standard :low-gate :hands-off)
-     :heal "Boot a standard mission at low gate with the crew's hands off"
-     (boot-for :standard :low-gate :hands-off))
+   (uut :lm {:mission :standard :start :low-gate :crew :hands-off})
 
 Steps
 -----

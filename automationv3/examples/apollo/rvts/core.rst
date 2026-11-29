@@ -90,9 +90,12 @@ What the requirements say, as functions
 
 Booting the lunar module
 ------------------------
-A precondition checks the LM is booted the way the script needs and
-hasn't moved since; its heal boots it. Runs of the same variation can
-then reuse a booted LM.
+A script says how it needs the LM booted with options on its
+declaration, ``(uut :lm {:mission mission :start :pdi})``: the LM is
+kept if it is already booted that way and hasn't moved since, else
+booted again, so runs of the same variation can reuse a booted LM.
+These check and boot it by hand, from the console or partway through a
+script.
 
 .. rvt::
 

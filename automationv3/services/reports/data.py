@@ -203,6 +203,9 @@ class ReportData:
         for event in events:
             if event.get("kind") == "error":
                 return {"step": "", "message": event.get("message", "")}
+            if event.get("kind") == "uut_start" and not event.get("passed"):
+                return {"step": f"Starting {event.get('uut', 'the UUT')}",
+                        "message": event.get("message", "")}
         failed = next((e for e in events if e.get("kind") == "step_end"
                        and not e.get("passed")), None)
         if failed is None:

@@ -12,7 +12,9 @@ from unittest import mock
 from automationv3.framework import edn
 from automationv3.framework.clock import SimClock
 from automationv3.framework.executor import execute_closure
-from automationv3.framework.uut import Version, environment_types, uut_types
+from automationv3.framework.uut import (
+    KEPT, STARTED, StartRejected, Version, environment_types, uut_types,
+)
 from automationv3.plugins.apollo import Lms, LunarModule, Sim
 from automationv3.plugins.apollo.blocks import Connector
 from automationv3.plugins.apollo.model.rope import RELEASES, digest
@@ -65,12 +67,44 @@ class TestVersions(Base):
         with self.assertRaises(ValueError):
             self.uut.install(Version("LUM999", "x"), self.env)
 
-    def test_start_boots_a_standard_mission_at_pdi(self):
+    def test_start_without_options_boots_a_standard_mission_at_pdi(self):
         lm = self.installed()
         self.assertFalse(lm.booted())
-        self.uut.start(None, self.env)
+        self.assertEqual(self.uut.start(None, self.env, {}, fresh=True), STARTED)
         self.assertTrue(lm.ready(K("standard"), K("pdi")))
         self.assertEqual(lm.read_point("lm.dsky.verb"), 99)
+
+    def test_a_warm_start_keeps_a_flight_booted_with_the_options(self):
+        lm = self.installed()
+        options = {"mission": "standard", "start": "high-gate"}
+        self.assertEqual(self.uut.start(None, self.env, options), STARTED)  # nothing booted
+        self.assertTrue(lm.ready(K("standard"), K("high-gate")))
+        self.assertEqual(self.uut.start(None, self.env, options), KEPT)
+        self.assertEqual(self.uut.start(None, self.env, {"start": "high-gate"}), KEPT)  # less asked
+        self.assertEqual(self.uut.start(None, self.env, {"start": "pdi"}), STARTED)
+        self.assertTrue(lm.ready(K("standard"), K("pdi")))
+
+    def test_a_flight_that_moved_or_a_fresh_start_boots_again(self):
+        lm = self.installed()
+        self.uut.start(None, self.env, {}, fresh=True)
+        self.assertEqual(self.uut.start(None, self.env, {}), KEPT)
+        self.assertEqual(self.uut.start(None, self.env, {}, fresh=True), STARTED)
+        lm.run_for(5)
+        self.assertEqual(self.uut.start(None, self.env, {}), STARTED)  # not where it was booted
+
+    def test_on_start_options_are_used_to_boot_but_never_compared(self):
+        lm = self.installed()
+        options = {"start": "pdi", "on-start": {"crew": "manual"}}
+        self.assertEqual(self.uut.start(None, self.env, options), STARTED)
+        self.assertEqual(lm.config()[K("crew")], K("manual"))
+        self.assertEqual(self.uut.start(None, self.env, options), KEPT)
+        self.assertEqual(self.uut.start(None, self.env, {"start": "pdi", "crew": "nominal"}),
+                         STARTED)  # the crew asked for this time is compared
+
+    def test_a_load_the_rope_refuses_is_a_rejected_start(self):
+        self.installed("LUM099")
+        with self.assertRaises(StartRejected):
+            self.uut.start(None, self.env, {"mission": "extended"})
 
     def test_a_local_build_is_found_uploaded_and_listed_for_scratch_only(self):
         build_dir, repo = self.dir / "build", self.dir / "repo"

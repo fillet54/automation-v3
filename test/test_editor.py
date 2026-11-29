@@ -180,6 +180,7 @@ class TestEditor(unittest.TestCase):
         self.assertFalse((self.rvts / "BRA" / "brake_wear.rst").exists())
         text = "".join(c["data"]["source"] for c in found["cards"])
         self.assertEqual(text, "==========\nBrake Wear\n==========\n\nRequirements\n------------\n\n"
+                               "Variations\n----------\n\nUUT\n---\n\n"
                                "Steps\n-----\n\n.. rvt::\n\n   (TBD)\n")
         self.assertIn("Brake Wear", found["cards"][0]["html"])
         # its tab shows an empty document until it is saved

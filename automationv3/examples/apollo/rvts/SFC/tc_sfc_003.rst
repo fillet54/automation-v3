@@ -8,12 +8,12 @@ Requirements
 ------------
 1. :req:`LM-EPS-002`
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM on the surface, the crew's part left to the script"
-     (lm-ready-for? :standard :surface :manual)
-     :heal "Boot a standard mission on the surface with a manual crew"
-     (boot-for :standard :surface :manual))
+   (uut :lm {:mission :standard :start :surface :crew :manual})
 
 Steps
 -----

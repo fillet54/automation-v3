@@ -8,6 +8,12 @@ The server calls `UUT.list_versions` to offer versions when queuing.
 Workers host Environment instances (configured per worker) and call
 `installed_version` / `install` before running a job.
 
+A script says what state it needs a UUT started in with options on its
+declaration, `(uut :lm {:mission :standard :start :pdi})`. Before the
+script's preconditions, the worker hands them to `start`, which keeps
+the UUT as it is if it was started compatibly (warm), else starts it
+again; a fresh start (force mode) always starts it again.
+
 Builds live in a build repository of the plugin's own (automation-v3
 never stores them; installers pull from it). The local client finds a
 build someone made on their machine with `find_local_build` and puts it in
@@ -39,6 +45,15 @@ class LocalBuild:
     id: str
     digest: str
     built: float = 0.0
+
+
+class StartRejected(Exception):
+    """The UUT can't be started with the options asked for (e.g. the
+    installed version doesn't support them). The run is blocked (or,
+    when probing, released), not failed: the test never ran."""
+
+
+KEPT, STARTED = "kept", "started"  # what start did
 
 
 class Environment:
@@ -98,8 +113,19 @@ class UUT:
     def install(self, version, env):
         raise NotImplementedError
 
-    def start(self, version, env):
-        """Start the UUT fresh (used by force mode)"""
+    def start(self, version, env, options, fresh=False):
+        """Have the UUT (`version`, installed in `env`) started as
+        `options` asks: a dict, the script's (uut :name {...}) map with
+        keywords as plain strings ({} if it gives none).
+
+        Not `fresh` (a warm run): if the UUT is already started in a way
+        compatible with `options`, leave it and return KEPT; else start
+        it and return STARTED. What compatible means is the plugin's
+        call, as is any part of `options` only used when it really
+        starts. `fresh` (force mode, a console restart): start it
+        whatever state it is in, and return STARTED.
+
+        Raise StartRejected if it can't be started that way."""
         raise NotImplementedError
 
     def handle(self, version, env):

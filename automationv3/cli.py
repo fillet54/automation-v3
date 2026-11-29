@@ -453,6 +453,11 @@ class ConsoleObserver:
         shown = shown.replace("\n", "\n" + indent + "     ")
         print(f"{indent}{mark} {label}{': ' + shown if shown else ''}")
 
+    def on_uut_start(self, uut=None, options="", passed=True, action="", message="", **kw):
+        mark = "ok  " if passed else ("NO  " if kw.get("rejected") else "ERR ")
+        shown = f"{uut} {options}".strip()
+        print(f"  {mark} start {shown}: {action if passed else message}")
+
     def on_cleanup(self, description=None, passed=True, message="", **kw):
         mark = "ok  " if passed else "ERR "
         print(f"  {mark} cleanup: {description}{': ' + message if message else ''}")

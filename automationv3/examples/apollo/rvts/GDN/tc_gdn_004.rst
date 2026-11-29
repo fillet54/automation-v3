@@ -9,12 +9,12 @@ Requirements
 ------------
 1. :req:`LGC-GDN-004`
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM at low gate, flown by the script"
-     (lm-ready-for? :standard :low-gate :manual)
-     :heal "Boot a standard mission at low gate with a manual crew"
-     (boot-for :standard :low-gate :manual))
+   (uut :lm {:mission :standard :start :low-gate :crew :manual})
 
 Steps
 -----

@@ -16,12 +16,12 @@ Requirements
        (= program 0)
        (or (= program 70) (= program 71))))
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM at high gate, the DSKY left to the script"
-     (lm-ready-for? :standard :high-gate :manual)
-     :heal "Boot a standard mission at high gate with a manual crew"
-     (boot-for :standard :high-gate :manual))
+   (uut :lm {:mission :standard :start :high-gate :crew :manual})
 
 Steps
 -----

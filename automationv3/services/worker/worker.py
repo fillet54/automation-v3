@@ -17,9 +17,10 @@ stops working on it, and the job's outcome is LOST. Any other failure
 to post events keeps them to send again; completing is retried.
 
 Scheduling is warm-first: every pending job is probed against the
-environment as it is, and the first whose preconditions hold (or heal)
-runs. If none does, the first (a scratch run, else the oldest) runs in
-force mode with its UUTs installed and started fresh.
+environment as it is, and the first whose UUTs start compatibly (see
+uut.UUT.start) and whose preconditions hold (or heal) runs. If none
+does, the first (a scratch run, else the oldest) runs in force mode
+with its UUTs installed and started fresh.
 
 The console (kernel.py) borrows a worker in this process: borrow()
 waits for the job running, if any, then the worker takes no jobs, with
@@ -134,6 +135,9 @@ class ReportObserver:
     def on_cleanup(self, **kw):
         self.send("cleanup", **kw)
 
+    def on_uut_start(self, **kw):
+        self.send("uut_start", **kw)
+
     def on_procedure_end(self, **kw):
         self.send("procedure_end", **kw)
 
@@ -173,6 +177,19 @@ def versions_installed(host, environment, uut_versions):
     )
 
 
+def starter(host, environment, uut_versions, fresh):
+    """The executor's start(name, options, given) for a run: each UUT
+    started fresh (force mode), or, warm, only those the script gave
+    start options for, kept as they are when compatible"""
+    env = host.environments.get(environment)
+
+    def start(name, options, given):
+        if name not in uut_versions or not (fresh or given):
+            return None
+        return host.uuts[name].start(uut_versions[name], env, options, fresh=fresh)
+    return start
+
+
 def handles(host, environment, uut_versions):
     """name -> handle for each UUT that offers one"""
     env = host.environments.get(environment)
@@ -205,11 +222,14 @@ class Worker:
         """Run a claimed job and report it.
 
         "probe" mode (precondition mode) runs the script against the
-        environment as it is. If the UUT versions aren't installed, or a
+        environment as it is: UUTs the script gives start options for are
+        kept if they were started compatibly, else started. If the UUT
+        versions aren't installed, a UUT can't be started that way or a
         precondition fails, the job is released back to the queue and
         "released" is returned. "force" mode installs the UUTs, starts
-        them fresh and runs the script; a failing precondition then makes
-        the run "blocked". LOST if the server took the job back.
+        them fresh (with the script's options) and runs the script; a
+        UUT that can't start that way or a failing precondition then
+        makes the run "blocked". LOST if the server took the job back.
         """
         server, host = self.server, self.host
         environment = job["environment"]
@@ -259,8 +279,6 @@ class Worker:
         try:
             if mode == "force":
                 details["installed"] = install_uuts(host, environment, uut_versions)
-                for name, version in uut_versions.items():
-                    host.uuts[name].start(version, env)
             else:
                 details["installed"] = {
                     name: {**wanted, "action": "kept"}
@@ -276,6 +294,7 @@ class Worker:
                 bindings=bound,
                 mode=mode,
                 clock=env.clock(bound) if env is not None else None,
+                start=starter(host, environment, uut_versions, fresh=mode == "force"),
             )
         except JobLost:
             raise

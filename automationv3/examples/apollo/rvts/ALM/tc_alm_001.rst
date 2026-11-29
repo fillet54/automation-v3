@@ -10,16 +10,14 @@ Requirements
 1. :req:`LGC-ALM-001`
 2. :req:`LGC-ALM-002`
 
+Variations
+----------
+
 .. rvt::
 
    (variations "rr-mode expect-alarms"
      ["RR at LGC"  [:lgc false]
       "RR at AUTO" [:auto true]])
-
-   (Precondition "LM at PDI"
-     (lm-ready? :standard :pdi)
-     :heal "Boot a standard mission at PDI"
-     (boot :standard :pdi))
 
 .. rvt-variant::
    :variations: RR at AUTO
@@ -29,6 +27,13 @@ Requirements
    the computer, taking about 15% of its time. With the crew's V16 N68
    display on top of the braking phase's work, the computer ran out of
    time and raised 1202: it restarted, dropped the display, and flew on.
+
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission :standard :start :pdi})
 
 Steps
 -----

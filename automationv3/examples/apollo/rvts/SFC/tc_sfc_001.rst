@@ -9,18 +9,23 @@ Requirements
 ------------
 1. :req:`MSN-010`
 
-.. rvt::
+Variations
+----------
 
-   (environments :sim)
+.. rvt::
 
    (variations "mission"
      ["standard" [:standard]
       "extended" [:extended]])
 
-   (Precondition "LM on the surface for the variation's mission"
-     (lm-ready? mission :surface)
-     :heal "Boot the variation's mission on the surface"
-     (boot mission :surface))
+UUT
+---
+
+.. rvt::
+
+   (environments :sim)
+
+   (uut :lm {:mission mission :start :surface})
 
 Steps
 -----

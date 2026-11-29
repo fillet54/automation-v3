@@ -10,16 +10,21 @@ Requirements
 1. :req:`LM-PRP-001`
 2. :req:`LGC-GDN-002`
 
+Variations
+----------
+
 .. rvt::
 
    (variations "mission"
      ["standard" [:standard]
       "extended" [:extended]])
 
-   (Precondition "LM booted for the variation's mission, at PDI"
-     (lm-ready? mission :pdi)
-     :heal "Boot the variation's mission at PDI"
-     (boot mission :pdi))
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission mission :start :pdi})
 
 Steps
 -----

@@ -272,6 +272,29 @@ class KernelTest(unittest.TestCase):
         self.run_forms(kernel, "(lm-ready? :standard :pdi)")
         self.assertEqual(kernel.lines[-1]["text"], "=> true")
 
+    def test_the_lm_starts_as_the_scripts_uut_options_ask(self):
+        """Opened, the LM boots for the variation's options (or is kept if
+        it already is); restarted, it boots for them again, fresh"""
+        (self.root / "T" / "tc.rst").write_text(SCRIPT.replace(
+            "(Verify (twice 2) = 4)", "(uut :lm {:mission mission :start :high-gate})\n\n"
+            "   (Verify (twice 2) = 4)"))
+        kernel = self.kernel(variation="extended")
+        self.assertEqual([line["text"] for line in kernel.lines if "high-gate" in line["text"]],
+                         ["lm {:mission :extended :start :high-gate}: started"])
+        self.run_forms(kernel, "(lm-ready? :extended :high-gate)")
+        self.assertEqual(kernel.lines[-1]["text"], "=> true")
+        kernel.close()
+        self.done(kernel)
+        again = self.kernel(variation="extended")
+        self.assertEqual(again.start, "warm")
+        self.assertIn("lm {:mission :extended :start :high-gate}: kept",
+                      [line["text"] for line in again.lines])
+        self.run_card(again, "(boot :standard :surface)")
+        again.restart()
+        self.done(again)
+        self.run_forms(again, "(lm-ready? :extended :high-gate)")
+        self.assertEqual(again.lines[-1]["text"], "=> true")
+
     def test_stop_ends_a_long_wait(self):
         kernel = self.kernel()
         kernel.run_forms("(Wait (twice 1) = 3 :within 1h)")

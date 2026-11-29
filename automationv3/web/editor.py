@@ -260,15 +260,17 @@ def titled(title, char="=", over=True):
 
 
 def skeleton(title, requirement=None, intro=None):
-    """The text of a new script: its title, a Requirements section and
-    a first block of steps still to be written"""
+    """The text of a new script: its title, the conventional sections
+    (Requirements, Variations, UUT, Steps) and a first block of steps
+    still to be written"""
     lines = [titled(title)]
     if intro:
         lines += [intro]
     lines += ["", "Requirements", "------------"]
     if requirement:
         lines += [f"1. :req:`{requirement}`"]
-    lines += ["", "Steps", "-----", "", ".. rvt::", "", "   (TBD)", ""]
+    lines += ["", "Variations", "----------", "", "UUT", "---",
+              "", "Steps", "-----", "", ".. rvt::", "", "   (TBD)", ""]
     return "\n".join(lines)
 
 

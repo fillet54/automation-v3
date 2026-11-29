@@ -493,6 +493,7 @@ def run(report_id, run_id):
         root(), report_id, run, lambda r: run_status(r),
         [export.report_template(root(), report_id) / "snippets"])
     cleanups = [e for e in events if e["kind"] == "cleanup"]
+    starts = [e for e in events if e["kind"] == "uut_start"]
     report = store.load_report(root(), report_id)
     frozen = store.is_frozen(report)
     stale = rollup.stale_versions(report, run) if report else {}
@@ -509,7 +510,7 @@ def run(report_id, run_id):
                            document=document, seen=len(events), errors=errors,
                            files=files, frozen=frozen,
                            rerun_on=", ".join(f"{n} {current[n]['id']}" for n in sorted(stale)),
-                           touched=rollup.touched(events), cleanups=cleanups,
+                           touched=rollup.touched(events), cleanups=cleanups, starts=starts,
                            edit=edit, edit_at=edit_at)
 
 

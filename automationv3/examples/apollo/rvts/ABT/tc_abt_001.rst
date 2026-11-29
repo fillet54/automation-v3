@@ -16,16 +16,23 @@ Requirements
 
    (import GDN)
 
+Variations
+----------
+
+.. rvt::
+
    (variations "abort-m"
      ["at 12 km"  [12000]
       "at 3 km"   [3000]
       "at 300 m"  [300]
       "at 30 m"   [30]])
 
-   (Precondition "LM at PDI"
-     (lm-ready? :standard :pdi)
-     :heal "Boot a standard mission at PDI"
-     (boot :standard :pdi))
+UUT
+---
+
+.. rvt::
+
+   (uut :lm {:mission :standard :start :pdi})
 
 Steps
 -----

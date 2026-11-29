@@ -14,8 +14,9 @@ block marked `:definitions:` that comes before any step.
 A deeper core.rst in the chain overrides a shallower one, but an import
 never overrides a name the chain defines: imports only add definitions.
 Declarations (`uut`, `environments`) may appear in any core.rst of the
-chain or in the script, and the last one in load order wins. Imported
-core.rst files contribute definitions only.
+chain or in the script, and the last one in load order wins (a UUT's
+start options with it: see language.parse_uuts). Imported core.rst
+files contribute definitions only.
 
 Blocks limited to variations (`:variations:` on an rvt block, or an
 rvt-variant directive; see source.py) must name variations the script
@@ -37,7 +38,7 @@ from .paths import posix
 from . import edn, source
 from .language import (
     DECLARATIONS, DEFINITIONS, DIRECTIVES, PRECONDITION, ancestor_files, head,
-    is_definition, is_step, name_of, parse_precondition, parse_variations,
+    is_definition, is_step, name_of, parse_precondition, parse_uuts, parse_variations,
 )
 
 CORE = "core.rst"
@@ -84,6 +85,7 @@ class Closure:
     load_order: list = field(default_factory=list)
     imports: list = field(default_factory=list)  # load_order entries from imports
     uuts: list = field(default_factory=list)
+    uut_options: dict = field(default_factory=dict)  # name -> its start options' form
     environments: list = field(default_factory=list)
     variations: list = field(default_factory=list)
     errors: list = field(default_factory=list)
@@ -279,9 +281,18 @@ def resolve(root, script, text=None, texts=None):
 
     # Declarations: the chain's, then the script's; the last one wins.
     # Imported core.rst files only add definitions.
-    for form in [form for path in chain for form in core_forms[path]] + script_forms:
+    declared = [(path, form) for path in chain for form in core_forms[path]] \
+        + [(script, form) for form in script_forms]
+    for path, form in declared:
         if head(form) == "uut":
-            closure.uuts = [name_of(v) for v in form[1:]]
+            uut_errors = []
+            found = parse_uuts(form, uut_errors, f"{path}: ")
+            for message in uut_errors:
+                closure.diagnostics.append(_error_diagnostic(path, message))
+                errors.append(message)
+            closure.uuts = [name for name, _ in found]
+            closure.uut_options = {name: options for name, options in found
+                                   if options is not None}
         elif head(form) == "environments":
             closure.environments = [name_of(v) for v in form[1:]]
 

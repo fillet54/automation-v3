@@ -94,6 +94,20 @@
   {% if run.error %}{% call ui.alert("danger", title="The run failed") %}{{ run.error }}{% endcall %}{% endif %}
   {% for error in errors %}{{ ui.code_block(error.traceback, label="Error") }}{% endfor %}
 
+  {#- How the UUTs were started, as the script's (uut ...) options asked: its first precondition #}
+  {% if starts %}
+  {% call ui.section("UUT start", subtitle="As the script's uut declaration asks, before its preconditions") %}
+  <ul class="ui-plain-list ui-stack ui-gap-small">
+    {% for s in starts %}
+    <li>{{ outcomes.outcome("pass" if s.passed else ("blocked" if s.rejected else "error")) }}
+      <span class="ui-mono">{{ s.uut }}{% if s.options %} {{ s.options }}{% endif %}</span>
+      {%- if s.passed %} <span class="ui-muted">{{ "kept as it was" if s.action == "kept" else s.action }}</span>
+      {%- else %} <span class="ui-step__fail">{{ s.message }}</span>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% endcall %}
+  {% endif %}
+
   {#- The run's document: its script, each step followed by what came of it (documents/script.py, run.py) #}
   <article class="ui-doc ui-document" style="max-width: none;">
     {{ document | safe }}

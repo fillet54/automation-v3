@@ -40,8 +40,9 @@ Forms
      - definition, top level only
    * - ``(defn name [params] body...)``
      - definition, top level only
-   * - ``(uut :name)``
-     - declaration
+   * - ``(uut :name [{options}] ...)``
+     - declaration; a UUT's options map is how the script needs it
+       started, checked before any precondition
    * - ``(environments :name ...)``
      - declaration
    * - ``(import FOLDER)``

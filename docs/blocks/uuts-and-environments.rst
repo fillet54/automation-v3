@@ -91,13 +91,15 @@ Subclass :class:`~automationv3.framework.uut.UUT` and set ``name``:
        def install(self, version, env):
            ...
 
-       def start(self, version, env):
+       def start(self, version, env, options, fresh=False):
            ...
 
        def handle(self, version, env):
            return LunarModuleHandle(self, env)
 
-Scripts declare what they test with ``(uut :lm)``.
+Scripts declare what they test with ``(uut :lm)``, and how they need it
+started with options after its name: ``(uut :lm {:mission :standard :start
+:pdi})``.
 
 ``list_versions()``
    Every installable :class:`~automationv3.framework.uut.Version`, oldest
@@ -116,9 +118,29 @@ Scripts declare what they test with ``(uut :lm)``.
    from the job's; the worker then checks ``installed_version`` again and
    fails the job if the install didn't take.
 
-``start(version, env)``
-   Start the UUT fresh. Called in force mode, after install. The lunar module
-   boots its default: a standard mission at powered descent initiation.
+``start(version, env, options, fresh=False)``
+   Have the UUT started as the script asks, before its preconditions.
+   ``options`` is the script's ``(uut :name {...})`` map as a dict, keywords
+   as plain strings (``{}`` if it gives none). Return ``KEPT`` or
+   ``STARTED`` (from :mod:`automationv3.framework.uut`):
+
+   - not ``fresh`` (a warm run, only when the script gives options): if the
+     UUT is already started compatibly with ``options``, leave it and
+     return ``KEPT``; otherwise start it and return ``STARTED``. What
+     "compatible" means is the plugin's call, as is any part of
+     ``options`` used only when it really starts.
+   - ``fresh`` (force mode, after install, and a console restart): start
+     it whatever state it is in, and return ``STARTED``.
+
+   Raise :class:`~automationv3.framework.uut.StartRejected` if it can't
+   start that way: the run is blocked (or, when probing, released), not
+   failed. Anything else it raises makes the run an error.
+
+   The lunar module boots for the options' settings (none: a standard
+   mission at powered descent initiation). It keeps a flight that hasn't
+   moved since it was booted, if booting with the options would have
+   booted it the same way. Settings under ``:on-start`` are only used to
+   boot, never compared. A load the rope refuses is a ``StartRejected``.
 
 ``handle(version, env)``
    The object scripts use to reach the UUT, bound to the UUT's name. Return
@@ -128,13 +150,13 @@ Versions and variations
 -----------------------
 
 A version is what ``install`` puts in the environment; everything else
-about how a run sets the UUT up belongs to the script, as variations and
-preconditions. The lunar module draws the line where Apollo did: the
-Luminary rope (the software, woven into the computer's fixed memory) is the
+about how a run sets the UUT up belongs to the script, as variations,
+``uut`` start options and preconditions. The lunar module draws the line
+where Apollo did: the Luminary rope (the software, woven into the computer's fixed memory) is the
 version, and each mission's erasable load (its propellant, its approach,
 its surface stay), the vehicle it flies, and where the flight starts are
 chosen at boot. So a script that needs both missions has a variation for
-each, with a precondition that boots the lunar module the variation's way:
+each, and start options that boot the lunar module the variation's way:
 
 .. code-block:: clojure
 
@@ -142,15 +164,12 @@ each, with a precondition that boots the lunar module the variation's way:
      ["standard" [:standard]
       "extended" [:extended]])
 
-   (Precondition "LM booted for the variation's mission, at PDI"
-     (lm-ready? mission :pdi)
-     :heal "Boot the variation's mission at PDI"
-     (boot mission :pdi))
+   (uut :lm {:mission mission :start :pdi})
 
 Runs of one variation can then reuse a booted lunar module, and every
 version is tried against every mission. When a version can't take a
-variation's setup (LUM099 has no extended missions), the heal fails and
-the run is blocked rather than failed.
+variation's setup (LUM099 has no extended missions), the start is
+rejected and the run is blocked rather than failed.
 
 Handles
 -------
@@ -210,16 +229,21 @@ The lifecycle of a job
      same -- no --> released[Released: try another job]:::ghost
      same -- yes --> handle["handle(version, env)<br/>bound to the UUT's name"]
      mode -- force --> install["install(version, env)<br/>if it isn't installed"]
-     install --> start["start(version, env)"]
-     start --> handle
-     handle --> pre{{"Preconditions<br/>hold, or heal?"}}
+     install --> handle
+     handle --> start{{"start(version, env, options, fresh)<br/>kept or started?"}}
+     start -- "rejected, probing" --> released
+     start -- "rejected, in force mode" --> blocked[blocked]:::warning
+     start -- yes --> pre{{"Preconditions<br/>hold, or heal?"}}
      pre -- yes --> steps[The steps run]:::success
      pre -- "no, probing" --> released
-     pre -- "no, in force mode" --> blocked[blocked]:::warning
+     pre -- "no, in force mode" --> blocked
+
+``start`` is called fresh for every UUT in force mode, and on a warm run
+only for the UUTs the script gives start options for.
 
 UUTs stay as the last job left them; nothing is torn down between jobs.
-That is what makes warm scheduling possible, and why preconditions should
-check for the state a script needs rather than assume it.
+That is what makes warm scheduling possible, and why start options and
+preconditions should state what a script needs rather than assume it.
 
 Local builds
 ------------

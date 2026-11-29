@@ -13,12 +13,12 @@ Requirements
 ------------
 1. :req:`LM-ECS-002`
 
+UUT
+---
+
 .. rvt::
 
-   (Precondition "LM on the surface"
-     (lm-ready? :standard :surface)
-     :heal "Boot a standard mission on the surface"
-     (boot :standard :surface))
+   (uut :lm {:mission :standard :start :surface})
 
 Steps
 -----

@@ -11,8 +11,9 @@ Write the prose first
 
 Say what the test checks and why before showing how. The prose between
 ``rvt`` blocks is always shown, whichever variation is selected, so it should
-make sense on its own. Use headings ("Requirements", "Setup", "Steps") to give
-long scripts a shape the page can be skimmed by.
+make sense on its own. Use the conventional headings ("Requirements",
+"Variations", "UUT", "Preconditions", "Steps"; see :doc:`first-script`) so
+every script has the same shape and the page can be skimmed.
 
 Title the blocks
 ----------------
