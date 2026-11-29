@@ -562,6 +562,23 @@ class TestWebRoute(unittest.TestCase):
         self.assertTrue(self.post("page-two", request={"method": "hover", "path": "BRA/tc.rst",
                                                        "card": 2, "line": 1, "character": 9})["reset"])
 
+    def test_the_source_view_is_checked_as_one_card(self):
+        """The whole file as one card of source (the editor's Source
+        view): problems, completion and hover are at lines of the file"""
+        text = SCRIPT.replace("<= limit", "<= limt")
+        line = text.splitlines().index(next(l for l in text.splitlines() if "limt" in l))
+        for source in (text, None):  # as cut, then as typed (an edited card)
+            card = {"kind": "source", "source": source, "index": 0 if source else None,
+                    "text": text.rstrip("\n") + ("" if source else " ")}
+            answer = self.post("page", start=True,
+                               sync=[{"path": "BRA/tc.rst", "cards": [card], "count": 1}])
+            (problem,) = answer["problems"]["BRA/tc.rst"]
+            self.assertEqual((problem["card"], problem["line"]), (0, line))
+            self.assertEqual(problem["from"], {"line": line, "character": text.splitlines()[line].index("limt")})
+        found = self.post("page", request={"method": "completion", "path": "BRA/tc.rst", "card": 0,
+                                           "line": line, "character": text.splitlines()[line].index("limt") + 2})
+        self.assertIn("limit", [i["label"] for i in found["result"]["items"]])
+
     def test_a_block_in_a_variant_keeps_its_place_after_an_edit_above(self):
         text = SCRIPT.replace(".. rvt::\n\n", '.. rvt::\n\n   (variations "speed" ["fast" [1]])\n\n.. rvt::\n\n', 1) + "\n.. rvt-variant::\n   :variations: fast\n\n   Only fast.\n\n   .. rvt::\n\n      (Verify target > limt)\n"
 
