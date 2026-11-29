@@ -155,6 +155,32 @@ class TestRollUp(unittest.TestCase):
                 self.assertIn(f"(def {name} {value})", written)
 
 
+    def test_the_first_definitions_block_holds_them_whatever_its_variations(self):
+        script = doc(rvt("(def margin 20)", "definitions", variations="degraded"),
+                     rvt("(def margin 5)", "definitions", variations="nominal"),
+                     VARIATIONS, rvt("(Verify limit > 0)"))
+        for variation, value in (("degraded", "20"), ("nominal", "5")):
+            (first, *rest) = page_entries(script, variation=variation)
+            self.assertEqual(first[:2], ("block definitions collapsible", "Definitions margin"))
+            self.assertIn(f"(def margin {value})", pages.render(script, variation=variation))
+
+
+class TestVariationsSection(unittest.TestCase):
+    SCRIPT = doc("Variations\n----------", VARIATIONS,
+                 rvt("(def margin 20)", "definitions", variations="degraded"),
+                 "Steps\n-----", rvt("(Verify limit > 0)"))
+
+    def test_every_variation_shows_the_section(self):
+        written = pages.render(self.SCRIPT)
+        self.assertIn("Variations\n----------", written)
+
+    def test_one_variation_without_the_table_drops_its_heading(self):
+        written = pages.render(self.SCRIPT, variation="degraded", variations=False)
+        self.assertNotIn("Variations\n", written)
+        self.assertIn("(def margin 20)", written)  # what is left of it stays
+        self.assertIn("Steps\n-----", written)
+
+
 def variant(variations, *chunks):
     """An rvt-variant directive holding `chunks` (prose and rvt blocks)"""
     body = textwrap.indent(doc(*chunks), "   ")

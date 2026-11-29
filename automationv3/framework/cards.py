@@ -69,6 +69,20 @@ def without_tail(source):
     return source[:BLANK_TAIL.search(source).start()]
 
 
+def heading_lines(text):
+    """How many lines of a prose card's text are its heading: through
+    the underline of its first title (2, or 3 with an overline)"""
+    tree = source.parse(text.lstrip("\n"))
+    title = next(tree.findall(nodes.title), None)
+    span = source.locate(tree, title) if title is not None else None
+    return span.line + 1 if span is not None else 0
+
+
+def without_heading(text):
+    """A prose card's text after its heading"""
+    return "\n".join(text.lstrip("\n").splitlines()[heading_lines(text):])
+
+
 def walk(found):
     """Every card, the children of variants after their variant"""
     for card in found:

@@ -168,7 +168,10 @@ The selector under the breadcrumbs defaults to **All**. With **All**, the page
 shows everything, and blocks limited to some variations say so ("Only for
 extended"). Selecting one variation hides everything that doesn't apply to it
 and rolls definitions up, so the page reads as exactly the test that variation
-runs. The selection is kept in the URL, so you can link to it.
+runs. The variations table and the Variations heading go too, as the
+selector names the variation; that variation's definitions and prose stay
+where they were. A run's page reads the same way. The selection is kept in
+the URL, so you can link to it.
 
 **Details** lists the variations as a table of their values.
 

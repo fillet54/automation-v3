@@ -27,12 +27,11 @@ from html import escape
 from pathlib import Path, PurePosixPath
 from urllib.parse import quote
 
-from docutils import nodes
 from flask import abort, current_app, jsonify, request
 
 from ..framework import cards as card_model
 from ..framework import source
-from ..framework.cards import Card, PROSE, RVT, SOURCE, VARIANT
+from ..framework.cards import Card, PROSE, RVT, SOURCE, VARIANT, heading_lines
 from ..services.workspace import (create_folder, delete_file, move_file,
                                   valid_entry_name, write_file)
 from . import documents
@@ -89,15 +88,6 @@ def file_cards(path, text):
 
 
 # A card on the page
-
-
-def heading_lines(text):
-    """How many lines of a prose card's text are its heading: through
-    the underline of its first title (2, or 3 with an overline)"""
-    tree = source.parse(text.lstrip("\n"))
-    title = next(tree.findall(nodes.title), None)
-    span = source.locate(tree, title) if title is not None else None
-    return span.line + 1 if span is not None else 0
 
 
 def failed(text, error):
