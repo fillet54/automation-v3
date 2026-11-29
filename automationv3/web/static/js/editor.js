@@ -800,6 +800,8 @@
     });
     st.order.forEach(function (card) {
       var own = by.get(card) || [];
+      all(".ed-card__problems", viewOf(card)).forEach(function (old) { old.remove(); });
+      all(".has-problems", viewOf(card)).forEach(function (s) { s.classList.remove("has-problems", "has-errors"); });
       var list = $(":scope > .ed-card__problems", card);
       if (list) list.remove();
       if (card._edit && card._edit.view) {
@@ -825,14 +827,38 @@
         }
       }
       if (!own.length) return;
-      list = el("ul", "ed-card__problems");
+      // Each problem right after the form it is in (the server marks each
+      // form's element with its lines: documents/script.py); the rest, and
+      // a prose card's, after the card
+      var forms = all("[class*='lines-']", viewOf(card)).map(function (node) {
+        var m = /(?:^|\s)lines-(-?\d+)-(-?\d+)(?:\s|$)/.exec(node.className);
+        return m ? { node: node, from: Number(m[1]), to: Number(m[2]) } : null;
+      }).filter(Boolean);
+      var places = new Map();
       own.forEach(function (p) {
-        var item = el("li", p.severity === 1 ? "is-error" : "is-warning");
-        item.appendChild(el("strong", null, p.severity === 1 ? "Error" : "Warning"));
-        item.appendChild(document.createTextNode(" " + p.message));
-        list.appendChild(item);
+        var line = p.from ? p.from.line : -1;
+        var form = forms.filter(function (f) { return f.from <= line && line <= f.to; })[0];
+        var key = form ? form.node : null;
+        if (!places.has(key)) places.set(key, []);
+        places.get(key).push(p);
       });
-      viewOf(card).after(list);
+      places.forEach(function (found, node) {
+        list = el("ul", "ed-card__problems");
+        found.forEach(function (p) {
+          var item = el("li", p.severity === 1 ? "is-error" : "is-warning");
+          item.appendChild(el("strong", null, p.severity === 1 ? "Error" : "Warning"));
+          item.appendChild(document.createTextNode(" " + p.message));
+          list.appendChild(item);
+        });
+        if (!node) { viewOf(card).after(list); return; }
+        node.after(list);
+        // folded away: say so on what folds it (a titled block, a definitions section)
+        var errors = found.some(function (p) { return p.severity === 1; });
+        for (var d = list.parentNode.closest("details"); d && viewOf(card).contains(d); d = d.parentNode.closest("details")) {
+          var summary = $(":scope > summary", d);
+          if (summary) { summary.classList.add("has-problems"); if (errors) summary.classList.add("has-errors"); }
+        }
+      });
     });
     var errors = problems.filter(function (p) { return p.severity === 1; }).length;
     if (errors !== st.errors) { st.errors = errors; drawTabs(); }

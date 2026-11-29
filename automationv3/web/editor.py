@@ -138,7 +138,11 @@ def card_html(card, diagnostics=(), plain=False):
                 if d.get("line") is not None and card.line <= d["line"] <= last:
                     d["inline"] = True  # shown here, so listed briefly above
                     own.append({**d, "line": d["line"] - card.line + 1})
-        return documents.script_document(text, diagnostics=own)
+        # each form marked with the lines of the card's code it covers,
+        # for the page to put what the language server finds right after it
+        code = next((c for c in card_model.split(text) if c.kind == RVT), None)
+        return documents.script_document(text, diagnostics=own,
+                                         code_line=code.code_line if code else None)
     except Exception as e:  # unreadable: show it as it is written
         return failed(text, e)
 

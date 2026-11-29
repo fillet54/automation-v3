@@ -147,6 +147,16 @@ class TestEditor(unittest.TestCase):
         self.assertIn("targt", dialog)
         self.assertIn("can't be queued", dialog)
 
+    def test_each_form_of_a_card_is_marked_with_its_lines(self):
+        """For the page to put a problem right after its form: the lines
+        of the card's code each form's element covers, from 0"""
+        text = ".. rvt:: Check\n\n   (def a 1)\n\n   (Verify a =\n           1)\n   (TBD)\n"
+        (card,) = editor.card_model.split(text)
+        with self.app.app_context():
+            html = editor.card_html(card)
+        self.assertEqual(re.findall(r"lines-(\d+)-(\d+)", html), [("0", "0"), ("2", "3"), ("4", "4")])
+        self.assertIn("definition collapsible lines-0-0", html)
+
     def test_a_variation_or_the_checked_in_view_is_not_cards(self):
         self.script.write_text(SCRIPT + "\nMore.\n")
         self.assertNotIn("data-ed-doc", self.view(files="checked in"))

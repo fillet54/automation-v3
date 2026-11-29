@@ -165,7 +165,9 @@ script's page reports: unknown names, wrong calls, code that can't be read.
 
 - In the card being edited, the code at fault is underlined; hover it for
   the message.
-- Every card lists its problems beneath it, and the tab counts the errors.
+- Every card lists each problem right after the form it is in, and the tab
+  counts the errors. A form folded away (in a titled block, or a
+  definitions section) marks its fold with a dot.
 - A ``core.rst`` open in another tab is checked with: break a definition
   there and the scripts that use it say so before anything is saved.
 
