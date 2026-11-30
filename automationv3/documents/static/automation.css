@@ -143,6 +143,16 @@ tr.report-target > td { background: color-mix(in srgb, var(--ui-accent) 8%, var(
 .ui-document table.cases th:not(:first-child) { font-family: var(--ui-font-mono); }
 .ui-document table.cases td:first-child { font-weight: 500; }
 
+/* a script's declarations (uut, import, environments: framework/rst.py): what they say, not their code */
+.ui-document .declaration { margin: 6px 0; }
+.ui-document .declaration > p { margin: 4px 0; }
+.ui-document .declaration > p > strong:first-child { font-size: var(--ui-text-xs); font-weight: 500; letter-spacing: var(--ui-label-tracking); text-transform: uppercase; color: var(--ui-muted); margin-right: 4px; }
+.ui-document table.options { margin: 2px 0 8px; font-size: var(--ui-text-sm); }
+.ui-document table.options :is(th, td) { padding: 3px 20px 3px 0; }
+.ui-document table.options tr:first-child :is(th, td) { border-top: 0; }
+.ui-document table.options td:first-child { color: var(--ui-muted); }
+.ui-document table.options table.options { margin: 0; }
+
 /* collapsed definitions: the section, and lone definitions */
 .ui-defs { margin: 10px 0; border-top: 1px solid var(--ui-rule); border-bottom: 1px solid var(--ui-rule); }
 .ui-defs > summary { list-style: none; display: flex; align-items: baseline; gap: 10px; padding: 8px 0; cursor: pointer; font-size: var(--ui-text-sm); }
