@@ -97,6 +97,24 @@ class TestStatements(unittest.TestCase):
             self.assertIn(cell, html)
         self.assertNotIn("code-block", statement.rst)
 
+    def test_declarations_render_as_what_they_say(self):
+        (uut,) = views(rvt("(uut :lm {:mission mission :start :pdi :on-start {:crew :manual}} :agc)"))
+        html = document_html(uut.rst)
+        self.assertNotIn("code-block", uut.rst)
+        self.assertIn('class="declaration', html)
+        for found in ("<strong>UUT</strong>", "lm", "started with", "mission", "on-start",
+                      "crew", ":manual", "agc"):
+            self.assertIn(found, html)
+        self.assertEqual(uut.rst.count(":class: options"), 2)  # its options, and on-start's
+        (imported,) = views(rvt("(import GDN)"))
+        self.assertIn("**Imports** ``GDN/core.rst``", imported.rst)
+        (where,) = views(rvt("(environments :sim :lms)"))
+        self.assertIn("**Runs in** ``sim`` ``lms``", where.rst)
+
+    def test_a_declaration_that_cant_be_read_is_its_code(self):
+        (bad,) = views(rvt("(uut {:start :pdi})"))
+        self.assertIn("code-block", bad.rst)
+
     def test_precondition_renders_check_and_heal_on_their_own(self):
         (statement,) = views(rvt(
             '(Precondition "Ready" (ready?) :heal "Start <it>" '

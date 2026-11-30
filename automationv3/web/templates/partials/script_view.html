@@ -9,9 +9,24 @@
   {#- One row above the document: where the file is and its variations; editor.js adds whether it has unsaved
       edits. The toolbar's Run button opens the run dialog below. #}
   {% set queueable = closure and not closure.errors %}
+  {#- Static analysis findings show by the statement they are about; all of them, with those in other files
+      (a core.rst) and errors that aren't findings, are in the dialog the head's count opens #}
+  {% set diagnostic_errors = diagnostics | selectattr("severity", "equalto", "error") | list %}
+  {% set diagnostic_warnings = diagnostics | selectattr("severity", "equalto", "warning") | list %}
+  {% set error_count = (errors | length) + (diagnostic_errors | length) %}
+  {% set warning_count = diagnostic_warnings | length %}
   <div class="ed-head"{% if not queueable %} data-ed-run-why="{{ 'Fix its errors first: it can\'t run as it is' if closure else 'Only scripts run' }}"{% endif %}>
   {{ ui.breadcrumbs(crumbs) }}
-  {% if closure and closure.variations %}
+  {%- if error_count or warning_count %}
+  {% set summary = [] %}
+  {% if error_count %}{% set _ = summary.append(error_count ~ (" error" if error_count == 1 else " errors")) %}{% endif %}
+  {% if warning_count %}{% set _ = summary.append(warning_count ~ (" warning" if warning_count == 1 else " warnings")) %}{% endif %}
+  <button type="button" class="ed-findings" data-ed-findings title="{{ summary | join(', ') }}: show them" aria-label="{{ summary | join(', ') }}" aria-haspopup="dialog">
+    {%- if error_count %}<span class="ed-findings__count ed-findings__count--error">{{ ui.icon("alert-circle", 14) }}{{ error_count }}</span>{% endif %}
+    {%- if warning_count %}<span class="ed-findings__count ed-findings__count--warning">{{ ui.icon("alert-triangle", 14) }}{{ warning_count }}</span>{% endif %}
+  </button>
+  {%- endif %}
+  {% if closure and closure.variations and not source_view %}
     <div class="ed-head__variations">
       {%- if closure.variations and closure.variations | length <= 5 %}
       {% set items = [] %}
@@ -30,6 +45,14 @@
       {%- endif %}
     </div>
   {% endif %}
+  {%- if path.endswith(".rst") and not view_files %}
+  {#- The file as its cards, or as its source (one editor): editor.js switches, with any edits #}
+  <div class="ed-head__view">
+    {{ ui.segmented([
+         {"label": "Document", "active": not source_view, "attrs": {"data-ed-view": "document"}},
+         {"label": "Source", "active": source_view, "attrs": {"data-ed-view": "source"}}], label="View") }}
+  </div>
+  {%- endif %}
   </div>
 
   {% if queueable %}
@@ -123,24 +146,30 @@
   {% include "partials/in_work.html" %}
   {% endif %}
 
-  {#- Static analysis findings show by the statement they are about (inline: listed briefly here), or here in full
-      when they are in another file, e.g. a core.rst #}
-  {% set diagnostic_errors = diagnostics | selectattr("severity", "equalto", "error") | list %}
-  {% set diagnostic_warnings = diagnostics | selectattr("severity", "equalto", "warning") | list %}
-  {% if errors or diagnostic_errors %}
-  {% call ui.alert("danger", title="This script can't be queued") %}
-    <ul class="ui-plain-list ui-stack ui-gap-small">
-      {%- for error in errors %}<li>{{ error }}</li>{% endfor %}
-      {%- for d in diagnostic_errors %}<li>{{ diagnostic(d, brief=d.inline) }}</li>{% endfor %}
-    </ul>
-  {% endcall %}
-  {% endif %}
-  {% if diagnostic_warnings %}
-  {% call ui.alert("warning", title="Warnings") %}
-    <ul class="ui-plain-list ui-stack ui-gap-small">
-      {%- for d in diagnostic_warnings %}<li>{{ diagnostic(d, brief=d.inline) }}</li>{% endfor %}
-    </ul>
-  {% endcall %}
+  {% if error_count or warning_count %}
+  <dialog class="ed-dialog ed-findings-dialog" data-ed-findings-dialog aria-labelledby="ed-findings-title">
+    <div class="ed-dialog__form">
+    <h2 class="ed-dialog__title" id="ed-findings-title">Problems in {{ path.split('/')[-1] }}</h2>
+    {% if error_count %}
+    <section class="ui-stack ui-gap-small">
+      <h3 class="ed-findings-dialog__head">{{ ui.icon("alert-circle", 14) }}Errors <span class="ui-muted">· it can't be queued until they are fixed</span></h3>
+      <ul class="ui-plain-list ui-stack ui-gap-small">
+        {%- for error in errors %}<li>{{ error }}</li>{% endfor %}
+        {%- for d in diagnostic_errors %}<li>{{ diagnostic(d) }}</li>{% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    {% if warning_count %}
+    <section class="ui-stack ui-gap-small">
+      <h3 class="ed-findings-dialog__head ed-findings-dialog__head--warning">{{ ui.icon("alert-triangle", 14) }}Warnings</h3>
+      <ul class="ui-plain-list ui-stack ui-gap-small">
+        {%- for d in diagnostic_warnings %}<li>{{ diagnostic(d) }}</li>{% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+    <form method="dialog" class="ui-row ed-dialog__foot"><button class="ui-btn ui-btn--secondary">Close</button></form>
+    </div>
+  </dialog>
   {% endif %}
 
   {#- What the script needs (environments, UUTs, the files it loads, its variations) #}
@@ -187,7 +216,8 @@
   {% if unsaved %}<p class="ui-muted ed-unsaved">This file isn't on disk yet: Save writes it.</p>{% endif %}
   {#- The file as its cards (web/editor.py): static/js/editor.js makes them editable in a worktree #}
   <article class="ui-doc ui-document ed-doc" data-ed-doc data-path="{{ path }}" data-hash="{{ file_hash }}"
-           data-count="{{ cards | length }}" data-plain="{{ 'false' if path.endswith('.rst') else 'true' }}"
+           data-count="{{ cards | length }}" data-plain="{{ 'false' if path.endswith('.rst') and not source_view else 'true' }}"
+           data-source="{{ 'true' if source_view else 'false' }}"
            data-editable="{{ 'true' if editable else 'false' }}" data-variations="{{ (variation_names or []) | tojson | forceescape }}"
            {%- if goto %} data-goto="{{ goto | tojson | forceescape }}"{% endif %}>
     {%- for card in cards recursive %}

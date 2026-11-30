@@ -138,12 +138,13 @@ def run_document(root, report_id, run, status, snippets=()):
     return found
 
 
-def script_document(text, variation=None, diagnostics=(), variations=True):
-    """The HTML of a script's document, before any run"""
+def script_document(text, variation=None, diagnostics=(), variations=True, code_line=None):
+    """The HTML of a script's document, before any run (`code_line`: see
+    documents/script.py)"""
     from .app import requirement_lookup
     ready()
     tree = script.parsed(text, variation, results=False, diagnostics=diagnostics,
-                         variations=variations)
+                         variations=variations, code_line=code_line)
     return render(core.resolved(tree, core.Context(requirement_lookup=requirement_lookup)))
 
 

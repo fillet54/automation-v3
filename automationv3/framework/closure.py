@@ -216,6 +216,36 @@ def check_core(path, text):
     return statements, diagnostics
 
 
+# The script a core.rst is checked as if from: one with no forms of its
+# own, in the core.rst's folder (a name no file has: it is never read)
+STAND_IN = "(core.rst check).rst"
+
+
+def core_closure(root, path, texts=None):
+    """The closure a script in the folder of the core.rst at `path` would
+    have, with nothing of its own: the core.rst's definitions checked in
+    their chain (the names they use from the core.rst files above it), as
+    any script there sees them, without a script open. Its diagnostics
+    are also about the other files of the chain; core_diagnostics picks
+    the core.rst's."""
+    folder = PurePosixPath(posix(path)).parent
+    return resolve(root, str(folder / STAND_IN), "", texts)
+
+
+def core_diagnostics(root, path, text, texts=None):
+    """The diagnostics of the core.rst at `path`, as `text`: its own
+    checks (check_core) and the analysis of its definitions in their
+    chain (core_closure). `texts` stand in for other files on disk."""
+    path = posix(path)
+    texts = {**{posix(p): t for p, t in (texts or {}).items()}, path: text}
+    try:
+        closure = core_closure(root, path, texts)
+    except Exception:  # a file of the chain is gone or unreadable: what it says alone
+        return check_core(path, text)[1]
+    return [d for d in closure.diagnostics
+            if ((d.span.source if d.span is not None else None) or d.path) == path]
+
+
 def find_imports(root, script, forms, chain, errors, texts=()):
     """The core.rst paths the script's (import folder) forms load, beyond
     its chain"""

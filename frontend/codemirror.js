@@ -8,7 +8,9 @@ import { EditorState, Compartment } from "@codemirror/state";
 import {
   EditorView, keymap, drawSelection, highlightSpecialChars, placeholder, tooltips, hoverTooltip,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  defaultKeymap, history, historyKeymap, indentWithTab, undo, redo, undoDepth, redoDepth,
+} from "@codemirror/commands";
 import {
   StreamLanguage, bracketMatching, indentOnInput, syntaxHighlighting, HighlightStyle,
 } from "@codemirror/language";
@@ -46,12 +48,74 @@ const highlight = HighlightStyle.define([
   { tag: [tags.number, tags.bool, tags.null, tags.atom], color: "var(--ui-warning)" },
   { tag: [tags.keyword, tags.definitionKeyword], color: "var(--ui-accent)", fontWeight: "500" },
   { tag: tags.bracket, color: "var(--ui-muted)" },
+  { tag: tags.heading, color: "var(--ui-ink)", fontWeight: "600" },
+  { tag: tags.meta, color: "var(--ui-muted)" },
+  { tag: tags.strong, fontWeight: "600" },
+  { tag: tags.emphasis, fontStyle: "italic" },
+  { tag: tags.link, color: "var(--ui-accent)" },
 ]);
 
-const languages = { rvt: () => StreamLanguage.define(clojure) };
+// A whole script file: reStructuredText, with each rvt block's code read
+// as the script language (clojure). A block is its directive line, its
+// options (":name:" lines up to the first blank one), and every line after
+// indented more than the directive.
+const UNDERLINE = /^([=\-~^"'`#*+:.])\1{2,}\s*$/;
+const DIRECTIVE = /^\.\.\s+([\w-]+)::/;
+const rst = {
+  name: "rst",
+  languageData: { closeBrackets: { brackets: ["(", "[", "{"] } },  // not quotes: prose has apostrophes
+  startState: () => ({ block: null, options: false, clj: clojure.startState() }),
+  copyState: (s) => ({ ...s, clj: { ...s.clj } }),
+  blankLine(state) { if (state.block !== null) state.options = false; },
+  token(stream, state) {
+    if (stream.sol()) {
+      const indent = stream.indentation();
+      if (state.block !== null && indent <= state.block) state.block = null;
+      if (state.block !== null && state.options) {
+        stream.eatSpace();
+        if (stream.match(/^:[\w-]+:/)) { stream.skipToEnd(); return "meta"; }
+        state.options = false;
+      }
+    }
+    if (state.block !== null && !state.options) {
+      if (stream.sol()) { stream.eatSpace(); if (stream.eol()) return null; }
+      return clojure.token(stream, state.clj);
+    }
+    if (stream.sol()) {
+      const indent = stream.indentation();
+      stream.eatSpace();
+      const found = stream.match(DIRECTIVE, false);
+      if (found) {
+        stream.match(DIRECTIVE);
+        if (found[1] === "rvt") {
+          state.block = indent;
+          state.options = true;
+          state.clj = clojure.startState();
+        }
+        return "keyword";
+      }
+      if (stream.match(/^\.\.(\s|$)/)) { stream.skipToEnd(); return "comment"; }
+      if (stream.match(UNDERLINE)) return "heading";
+      if (stream.match(/^:[\w-]+:(\s|$)/)) return "meta";
+    }
+    if (stream.match(/^:[\w-]+:`[^`]*`/)) return "link";       // a role: :req:`ID`
+    if (stream.match(/^``[^`]+``/)) return "string";           // inline code
+    if (stream.match(/^\*\*[^*]+\*\*/)) return "strong";
+    if (stream.match(/^\*[^*\s][^*]*\*/)) return "emphasis";
+    if (stream.match(/^`[^`]+`_*/)) return "link";
+    stream.next();
+    stream.eatWhile(/[^:`*]/);
+    return null;
+  },
+};
+
+const languages = {
+  rvt: () => StreamLanguage.define(clojure),
+  rst: () => StreamLanguage.define(rst),
+};
 
 // An editor in `parent`. options: text; language ("rvt" for script code,
-// else plain text); onChange(text); onMove(view), called when the text
+// "rst" for a whole script file, else plain text); onChange(text); onMove(view), called when the text
 // or the cursor changes; keys ([{key, run}], tried first); placeholder;
 // extensions (more CodeMirror extensions)
 function editor(parent, options) {
@@ -80,5 +144,5 @@ function editor(parent, options) {
 
 export {
   editor, EditorState, EditorView, Compartment, keymap, autocompletion, linter, setDiagnostics,
-  hoverTooltip, snippet,
+  hoverTooltip, snippet, undo, redo, undoDepth, redoDepth,
 };

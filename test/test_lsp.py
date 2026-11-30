@@ -128,6 +128,18 @@ class TestService(Rooted):
         (problem,) = self.problems("core.rst")
         self.assertIn("core.rst may only contain", problem[1])
 
+    def test_a_core_alone_is_checked_in_its_chain(self):
+        """With no script open: its definitions as any script below sees
+        them, but only its own problems"""
+        self.service.texts["core.rst"] = CORE + "   (defn degrees [r] r)\n"
+        self.service.texts["BRA/core.rst"] = (
+            "Brakes\n======\n\n.. rvt::\n\n   (def margin (double limit))\n   (defn floor [x] x)\n")
+        problems = self.service.problems()
+        self.assertEqual([p.message for p in problems["BRA/core.rst"]],
+                         ["floor shadows the builtin floor"])
+        self.assertEqual([(p.message, p.line) for p in problems["core.rst"]],
+                         [("degrees shadows the builtin degrees", 9)])  # 0-based
+
     def test_other_files_have_no_problems(self):
         self.service.texts["notes.txt"] = "(("
         self.service.texts["README.rst"] = "Read me\n=======\n"
@@ -561,6 +573,23 @@ class TestWebRoute(unittest.TestCase):
         self.assertEqual(self.post("page-two", start=True)["problems"], {})
         self.assertTrue(self.post("page-two", request={"method": "hover", "path": "BRA/tc.rst",
                                                        "card": 2, "line": 1, "character": 9})["reset"])
+
+    def test_the_source_view_is_checked_as_one_card(self):
+        """The whole file as one card of source (the editor's Source
+        view): problems, completion and hover are at lines of the file"""
+        text = SCRIPT.replace("<= limit", "<= limt")
+        line = text.splitlines().index(next(l for l in text.splitlines() if "limt" in l))
+        for source in (text, None):  # as cut, then as typed (an edited card)
+            card = {"kind": "source", "source": source, "index": 0 if source else None,
+                    "text": text.rstrip("\n") + ("" if source else " ")}
+            answer = self.post("page", start=True,
+                               sync=[{"path": "BRA/tc.rst", "cards": [card], "count": 1}])
+            (problem,) = answer["problems"]["BRA/tc.rst"]
+            self.assertEqual((problem["card"], problem["line"]), (0, line))
+            self.assertEqual(problem["from"], {"line": line, "character": text.splitlines()[line].index("limt")})
+        found = self.post("page", request={"method": "completion", "path": "BRA/tc.rst", "card": 0,
+                                           "line": line, "character": text.splitlines()[line].index("limt") + 2})
+        self.assertIn("limit", [i["label"] for i in found["result"]["items"]])
 
     def test_a_block_in_a_variant_keeps_its_place_after_an_edit_above(self):
         text = SCRIPT.replace(".. rvt::\n\n", '.. rvt::\n\n   (variations "speed" ["fast" [1]])\n\n.. rvt::\n\n', 1) + "\n.. rvt-variant::\n   :variations: fast\n\n   Only fast.\n\n   .. rvt::\n\n      (Verify target > limt)\n"

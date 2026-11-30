@@ -413,8 +413,8 @@ class Service:
                 for id, line, col, end in self.requirement_refs(text) if id not in known]
 
     def check_code(self, path, text):
-        if PurePosixPath(path).name == closures.CORE:
-            _, diagnostics = closures.check_core(path, text)
+        if PurePosixPath(path).name == closures.CORE:  # checked in its chain, as scripts see it
+            diagnostics = closures.core_diagnostics(self.root, path, text, self.texts)
             return [(path, self.placed(d, path)) for d in diagnostics]
         if snippets.is_snippets(path):
             return [(path, self.problem_at(problem)) for problem in snippets.read(text, path)[1]]

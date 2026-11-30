@@ -18,8 +18,8 @@ from docutils.transforms import Transform
 from . import edn, markup
 from .block import code_block, find_block
 from .language import (
-    PRECONDITION, head, is_table_rows, is_text, parse_precondition, parse_table,
-    parse_variations,
+    PRECONDITION, head, is_table_rows, is_text, name_of, parse_precondition, parse_table,
+    parse_uuts, parse_variations,
 )
 from .requirement import SHALL, Requirement
 from .source import AnyOption, requirement_reference
@@ -157,6 +157,8 @@ def repr_rst(form):
     name = head(form)
     if name == "variations" and (table := variations_rst(form)):
         return table
+    if (written := DECLARATIONS.get(name)) and (found := written(form)):
+        return found
     if is_table_rows(form) and (table := table_rst(form)):
         return table
     if name == PRECONDITION and parse_precondition(form):
@@ -179,6 +181,56 @@ def variations_rst(form):
         [[markup.escape_text(v.name), *v.forms] for v in variations],
         classes="cases",
     )
+
+
+def declaration(body):
+    """A directive form as the page shows it: what it declares, not its code"""
+    return markup.container("declaration", body)
+
+
+def uut_rst(form):
+    """(uut :name {options} ...): each UUT the script tests, with the
+    options it is started with (see docs/scripts/preconditions.rst)"""
+    errors = []
+    uuts = parse_uuts(form, errors)
+    if errors or not uuts:
+        return None
+    parts = []
+    for name, options in uuts:
+        if not options:
+            parts.append(f"**UUT** {markup.literal(name)}")
+            continue
+        parts.append(f"**UUT** {markup.literal(name)}, started with")
+        parts.append(options_rst(options))
+    return declaration("\n\n".join(parts))
+
+
+def options_rst(options):
+    """Start options as a table of names and values: maps inside as
+    tables of their own, everything else as the code it is"""
+    rows = [[markup.escape_text(edn.writes(key).lstrip(":")),
+             options_rst(value) if isinstance(value, dict) else markup.literal(edn.writes(value))]
+            for key, value in options.items()]
+    return markup.table(["Option", "Value"], rows, header=False, classes="options")
+
+
+def import_rst(form):
+    """(import FOLDER): the core.rst it loads"""
+    if len(form) != 2:
+        return None
+    folder = name_of(form[1]).strip("/")
+    return declaration(f"**Imports** {markup.literal(f'{folder}/core.rst' if folder else 'core.rst')}")
+
+
+def environments_rst(form):
+    """(environments :name ...): where the script runs"""
+    names = [name_of(n) for n in form[1:]]
+    if not names or not all(names):
+        return None
+    return declaration("**Runs in** " + " ".join(markup.literal(n) for n in names))
+
+
+DECLARATIONS = {"uut": uut_rst, "import": import_rst, "environments": environments_rst}
 
 
 def table_rst(form):

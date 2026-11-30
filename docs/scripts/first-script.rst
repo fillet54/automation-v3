@@ -125,7 +125,9 @@ Checking a script
 -----------------
 
 The web app lints a script when it renders and before it queues. Lint errors
-appear at the top of the script page and stop it being queued. Common ones:
+stop it being queued. Each shows by the statement it is about, and the count
+of errors and warnings beside the script's path opens the full list. Common
+ones:
 
 - a ``Precondition`` after a regular step;
 - a ``:definitions:`` block after a step, or one that contains a step;

@@ -143,6 +143,16 @@ tr.report-target > td { background: color-mix(in srgb, var(--ui-accent) 8%, var(
 .ui-document table.cases th:not(:first-child) { font-family: var(--ui-font-mono); }
 .ui-document table.cases td:first-child { font-weight: 500; }
 
+/* a script's declarations (uut, import, environments: framework/rst.py): what they say, not their code */
+.ui-document .declaration { margin: 6px 0; }
+.ui-document .declaration > p { margin: 4px 0; }
+.ui-document .declaration > p > strong:first-child { font-size: var(--ui-text-xs); font-weight: 500; letter-spacing: var(--ui-label-tracking); text-transform: uppercase; color: var(--ui-muted); margin-right: 4px; }
+.ui-document table.options { margin: 2px 0 8px; font-size: var(--ui-text-sm); }
+.ui-document table.options :is(th, td) { padding: 3px 20px 3px 0; }
+.ui-document table.options tr:first-child :is(th, td) { border-top: 0; }
+.ui-document table.options td:first-child { color: var(--ui-muted); }
+.ui-document table.options table.options { margin: 0; }
+
 /* collapsed definitions: the section, and lone definitions */
 .ui-defs { margin: 10px 0; border-top: 1px solid var(--ui-rule); border-bottom: 1px solid var(--ui-rule); }
 .ui-defs > summary { list-style: none; display: flex; align-items: baseline; gap: 10px; padding: 8px 0; cursor: pointer; font-size: var(--ui-text-sm); }
@@ -164,6 +174,18 @@ tr.report-target > td { background: color-mix(in srgb, var(--ui-accent) 8%, var(
 .ed-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; min-height: 28px; }
 .ed-head > nav { flex: none; }
 .ed-head .ui-crumbs { margin: 0; }
+.ed-head__view { margin-left: auto; }
+/* the head's count of the script's errors and warnings: opens them in a dialog */
+.ed-findings { display: inline-flex; align-items: center; gap: 10px; height: 24px; padding: 0 8px; border: 1px solid var(--ui-rule); border-radius: var(--ui-radius); background: none; color: var(--ui-ink); font: 500 var(--ui-text-xs)/1 var(--ui-font-body); cursor: pointer; }
+.ed-findings:hover { background: var(--ui-soft); }
+.ed-findings__count { display: inline-flex; align-items: center; gap: 4px; }
+.ed-findings__count--error { color: var(--ui-danger); }
+.ed-findings__count--warning { color: var(--ui-warning); }
+.ed-dialog.ed-findings-dialog { width: min(720px, calc(100vw - 32px)); }
+.ed-findings-dialog .ed-dialog__form { gap: 18px; max-height: calc(100vh - 80px); overflow: auto; }
+.ed-findings-dialog__head { display: flex; align-items: center; gap: 6px; margin: 0; font-size: var(--ui-text-sm); color: var(--ui-danger); }
+.ed-findings-dialog__head--warning { color: var(--ui-warning); }
+.ed-findings-dialog__head .ui-muted { font-weight: 400; }
 .ed-head__unsaved { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: var(--ui-text-sm); color: var(--ui-muted); }
 .ed-head__unsaved .ui-btn { padding-block: 2px; }
 
@@ -384,6 +406,10 @@ div.tbd strong:first-child { flex: none; font-size: var(--ui-text-xs); font-weig
 .ed-card__problems li.is-error { border-left-color: var(--ui-danger); background: color-mix(in srgb, var(--ui-danger) 6%, var(--ui-paper)); }
 .ed-card__problems strong { font-weight: 500; }
 .ed-card__problems li.is-error strong { color: var(--ui-danger); }
+/* a folded block or definition that holds a problem: a dot on its summary */
+.ed-doc summary.has-problems::after { content: ""; flex: none; width: 7px; height: 7px; margin-left: 8px; border-radius: 50%; background: var(--ui-warning); }
+.ed-doc summary.has-errors::after { background: var(--ui-danger); }
+.ed-doc .ed-card__view .ed-card__problems { margin: 4px 0 6px; }
 .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: var(--ui-font-mono); max-height: 16em; }
 .cm-completionDetail { color: var(--ui-muted); font-style: normal; margin-left: 1.5em; }
 .cm-tooltip.cm-completionInfo { max-width: 360px; padding: 6px 10px; white-space: pre-wrap; }
@@ -606,3 +632,7 @@ html.ed-resizing, html.ed-resizing * { user-select: none; }
 .req-search__count { font-size: var(--ui-text-sm); white-space: nowrap; }
 .req-in-report { margin-top: 4px; }
 mark.req-hit { background: color-mix(in srgb, var(--ui-warning) 30%, transparent); color: inherit; border-radius: 2px; padding: 0 1px; }
+/* an rst file's source: one editor, always open, not a card being edited */
+.ed-doc .ed-card.is-source { background: none; border-color: transparent; margin: 0 -10px; }
+.ed-doc .ed-card.is-source .ed-cm { margin: 0; }
+.ed-doc .ed-card.is-source .ed-cm .cm-editor { min-height: 60vh; }

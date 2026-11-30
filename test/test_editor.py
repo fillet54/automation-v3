@@ -79,6 +79,91 @@ class TestEditor(unittest.TestCase):
         self.assertIn('<h1 class="ed-heading">Brakes</h1>', html)
         self.assertIn("Checks the brakes.", html)
 
+    def test_a_script_shows_as_its_source(self):
+        html = self.view(source="1")
+        (card,) = page_cards(html)
+        self.assertEqual((card["kind"], card["source"]), ("source", SCRIPT))
+        self.assertIn('data-source="true"', html)
+        self.assertIn('data-plain="true"', html)
+        self.assertIn('aria-pressed="true" data-ed-view="source"', html)
+        self.assertIn('data-source="false"', self.view())
+
+    def test_the_source_has_no_variation_picker(self):
+        self.script.write_text(SCRIPT.replace(
+            "Steps\n-----", '.. rvt::\n\n   (variations "x" ["a" [1] "b" [2]])\n\nSteps\n-----'))
+        self.assertIn('aria-label="Variation"', self.view())
+        self.assertNotIn('aria-label="Variation"', self.view(source="1"))
+
+    def test_saving_the_source(self):
+        edited = SCRIPT.replace("(def target 60)", "(def target 75)")
+        response = self.save([{"kind": "source", "source": None, "text": edited}],
+                             hash=editor.text_hash(SCRIPT), count=1)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.script.read_text(), edited)
+
+    def convert(self, cards, to, count):
+        response = self.client.post("/workspace/master/editor/convert",
+                                    query_string={"path": "BRA/brakes.rst"},
+                                    json={"cards": cards, "to": to, "count": count})
+        self.assertEqual(response.status_code, 200, response.get_data(True))
+        return response.json
+
+    def test_switching_views_takes_the_edits_along(self):
+        found = page_cards(self.view())
+        found[1] = {"kind": "rvt", "source": None, "index": None, "code": "(def target 70)",
+                    "definitions": True, "variations": []}
+        source = self.convert(found, "source", 4)
+        (card,) = [c["data"] for c in source["cards"]]
+        self.assertIn("(def target 70)", card["text"])
+        self.assertTrue(source["edited"])
+        self.assertEqual([c["data"]["source"] for c in source["saved"]], [SCRIPT])
+        back = self.convert([card], "document", source["count"])
+        self.assertEqual([c["data"]["kind"] for c in back["cards"]],
+                         ["prose", "rvt", "prose", "rvt"])
+        self.assertEqual(back["cards"][1]["data"]["code"], "(def target 70)")
+        self.assertEqual(back["count"], 4)
+
+    def test_switching_unedited_views_says_so(self):
+        found = page_cards(self.view())
+        self.assertFalse(self.convert(found, "source", 4)["edited"])
+        (card,) = page_cards(self.view(source="1"))
+        self.assertFalse(self.convert([card], "document", 1)["edited"])
+
+    def test_only_rst_files_switch(self):
+        response = self.client.post("/workspace/master/editor/convert",
+                                    query_string={"path": "notes.txt"},
+                                    json={"cards": [], "to": "document"})
+        self.assertEqual(response.status_code, 400)
+
+    def test_errors_and_warnings_are_counted_by_the_breadcrumbs(self):
+        html = self.view()
+        self.assertNotIn("data-ed-findings", html)  # nothing to say
+        self.script.write_text(SCRIPT.replace("(Verify target = 60)", "(Verify targt = 60)"))
+        html = self.view()
+        self.assertNotIn("ui-alert", html)  # no banner above the document
+        self.assertIn('aria-label="1 error"', html)
+        dialog = html[html.index("data-ed-findings-dialog"):]
+        dialog = dialog[:dialog.index("</dialog>")]
+        self.assertIn("targt", dialog)
+        self.assertIn("can't be queued", dialog)
+
+    def test_a_core_shows_its_own_problems(self):
+        (self.rvts / "BRA" / "core.rst").write_text(
+            "Brakes\n======\n\n.. rvt::\n\n   (def pad 2)\n   (defn floor [x] x)\n")
+        html = self.view("BRA/core.rst")
+        self.assertIn('aria-label="1 warning"', html)
+        self.assertIn("floor shadows the builtin floor", html)
+
+    def test_each_form_of_a_card_is_marked_with_its_lines(self):
+        """For the page to put a problem right after its form: the lines
+        of the card's code each form's element covers, from 0"""
+        text = ".. rvt:: Check\n\n   (def a 1)\n\n   (Verify a =\n           1)\n   (TBD)\n"
+        (card,) = editor.card_model.split(text)
+        with self.app.app_context():
+            html = editor.card_html(card)
+        self.assertEqual(re.findall(r"lines-(\d+)-(\d+)", html), [("0", "0"), ("2", "3"), ("4", "4")])
+        self.assertIn("definition collapsible lines-0-0", html)
+
     def test_a_variation_or_the_checked_in_view_is_not_cards(self):
         self.script.write_text(SCRIPT + "\nMore.\n")
         self.assertNotIn("data-ed-doc", self.view(files="checked in"))

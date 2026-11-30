@@ -94,12 +94,32 @@ title. While a card is open, Ctrl+Z undoes typing in it.
 
 Any other text file opens as one card of its text.
 
+The source
+~~~~~~~~~~
+
+**Document** and **Source**, above an rst file, switch how it shows. The
+source is the whole file in one editor, as written: for what the cards
+don't make easy, such as moving several sections at once or fixing a block
+that can't be read. ``rvt`` blocks' code is highlighted as code.
+
+The editor is always open: there is nothing to open or close, and what you
+type is the tab's edit at once (it shows as unsaved until it is the file's
+text again). **Ctrl+S** or **File → Save** saves it, and the cursor stays
+where it is; **Ctrl+Z** and **Ctrl+Shift+Z**, or Undo and Redo in the
+**⋯** menu, step through what you typed.
+
+Unsaved edits go along when you switch, either way, and the tab stays in
+the view you left it in. The source is checked as you type, as the cards
+are, with the same completion, hover and signature help; it has no
+variation picker.
+
 New scripts, clones and folders
 -------------------------------
 
 **New script**, above the tree, asks for a title, a file name (made from
 the title unless you type one) and a folder. The script starts with its
-title, a Requirements section and one block with a ``(TBD)`` step.
+title, empty Requirements, Variations and UUT sections, and one block with
+a ``(TBD)`` step.
 
 A requirement's page offers **Write a script for this**: the new script
 then starts with the requirement's text and lists it under Requirements.
@@ -139,13 +159,18 @@ Errors and completion as you type
 files and the files they load; picking one shows the card it is in. The
 file tree counts the problems of each file too.
 
-While a script is open, a language server checks it as its cards make it,
+While a script or a ``core.rst`` is open, a language server checks it as its cards make it,
 unsaved edits included, a moment after you stop typing. It reports what a
 script's page reports: unknown names, wrong calls, code that can't be read.
 
 - In the card being edited, the code at fault is underlined; hover it for
   the message.
-- Every card lists its problems beneath it, and the tab counts the errors.
+- Every card lists each problem right after the form it is in, and the tab
+  counts the errors. A form folded away (in a titled block, or a
+  definitions section) marks its fold with a dot.
+- A ``core.rst`` is checked on its own too, as the scripts in its folder
+  see it: its definitions with the names of the ``core.rst`` files above
+  it.
 - A ``core.rst`` open in another tab is checked with: break a definition
   there and the scripts that use it say so before anything is saved.
 

@@ -22,6 +22,11 @@ cards, each with its steps' results in it, filled in as the run goes.
 For one variation, what that variation doesn't run is left out, and the
 definitions section is rolled up into one: each name's last definition
 that applies (the one that wins), where the first definitions block is.
+With `code_line` (the file line an rvt card's code starts on: the
+editor draws one card at a time), each top-level form's element is
+classed ``lines-A-B``: the lines of the card's code it covers, from 0,
+for the editor to put what is found about a form right after it.
+
 Without the variations table (`variations` false: a run's page, or the
 script narrowed to one variation), the script's Variations heading goes
 too, as the page names the variation already; what is left of its
@@ -112,8 +117,9 @@ class Writer:
     """Writes cards as page rst (see the module docs)"""
 
     def __init__(self, statements, variation=None, results=False, diagnostics=(),
-                 variations=True):
+                 variations=True, code_line=None):
         self.variation, self.results = variation, results
+        self.code_line = code_line
         self.diagnostics, self.variations = diagnostics, variations
         self.of_block = {}
         for statement in statements:
@@ -184,10 +190,17 @@ class Writer:
             written = block("scoped", f"*Only for* {only}", [written])
         return written
 
-    @staticmethod
-    def definition(statement, rst):
-        return block("definition collapsible",
+    def definition(self, statement, rst):
+        return block(f"definition collapsible{self.lines(statement)}",
                      f"**Definition** {literal(defines(statement.form))}", [rst])
+
+    def lines(self, statement):
+        """" lines-A-B" for a form's element when marking (see the module
+        docs), else """""
+        span = statement.span
+        if self.code_line is None or span is None:
+            return ""
+        return f" lines-{span.line - self.code_line}-{span.end_line - self.code_line}"
 
     def item(self, statement):
         """A statement's rst, or "" when this page leaves it out"""
@@ -198,8 +211,13 @@ class Writer:
             return ""  # the rows' results show its steps
         shown = view(statement)
         parts = []
+        lines = self.lines(statement)
         if not is_step(form):
-            parts.append(shown.rst)
+            if lines and not (is_definition(form) and not statement.definitions):
+                # (a definition elsewhere is marked by its own collapsible: block)
+                parts.append(block(f"form{lines}", None, [shown.rst]))
+            else:
+                parts.append(shown.rst)
             if self.results and is_definition(form):
                 parts.append(f".. step-result:: {index}\n   :ended-only:\n")
         elif shown.precondition:
@@ -214,13 +232,13 @@ class Writer:
                 if p.get("heal_rst"):
                     body += [f"**If not, heal by** {text(p.get('heal_name') or '')}",
                              p["heal_rst"]]
-            parts.append(block("precondition collapsible", summary, body))
+            parts.append(block(f"precondition collapsible{lines}", summary, body))
         elif statement.table_rows:
-            parts.append(shown.rst)
+            parts.append(block(f"form{lines}", None, [shown.rst]) if lines else shown.rst)
             if self.results:
                 parts.append(f".. table-results:: {index}")
         else:
-            parts.append(block("step", None, [shown.rst,
+            parts.append(block(f"step{lines}", None, [shown.rst,
                                f".. step-result:: {index}" if self.results else ""]))
         parts += [diagnostic(d) for d in self.own(statement)]
         return "\n\n".join(parts)
@@ -236,7 +254,8 @@ class Writer:
         return found
 
 
-def render(text_, found=None, variation=None, results=False, diagnostics=(), variations=True):
+def render(text_, found=None, variation=None, results=False, diagnostics=(), variations=True,
+           code_line=None):
     """The page rst of cards of a script's text: `found` (cut from it by
     cards.split), or all of them. Raises ValueError if a block can't be
     read."""
@@ -245,20 +264,22 @@ def render(text_, found=None, variation=None, results=False, diagnostics=(), var
     if problems:
         raise ValueError(problems[0].message)
     found = card_model.split(text_) if found is None else found
-    writer = Writer(script_source.statements(tree), variation, results, diagnostics, variations)
+    writer = Writer(script_source.statements(tree), variation, results, diagnostics, variations,
+                    code_line)
     return writer.cards(found)
 
 
 @functools.lru_cache(maxsize=64)
-def _parsed(text_, variation, results, variations):
-    return core.parse(render(text_, None, variation, results, (), variations),
+def _parsed(text_, variation, results, variations, code_line):
+    return core.parse(render(text_, None, variation, results, (), variations, code_line),
                       source_path="<script>")
 
 
-def parsed(text_, variation=None, results=False, diagnostics=(), variations=True):
+def parsed(text_, variation=None, results=False, diagnostics=(), variations=True,
+           code_line=None):
     """The parsed (unresolved) document of a script's text: cached, unless
     it carries diagnostics"""
     if diagnostics:
-        return core.parse(render(text_, None, variation, results, diagnostics, variations),
-                          source_path="<script>")
-    return _parsed(text_, variation, results, variations)
+        return core.parse(render(text_, None, variation, results, diagnostics, variations,
+                                 code_line), source_path="<script>")
+    return _parsed(text_, variation, results, variations, code_line)
