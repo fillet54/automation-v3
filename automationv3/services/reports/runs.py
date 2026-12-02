@@ -72,9 +72,16 @@ def merge_scripts(entries, added):
 
 
 def add_plan(conn, root, report_id, plan, requirements=None, context=None, owner=None,
-             commit=None):
+             commit=None, source=None, edited=None, uploaded=None):
     """Queue every run of `plan` in an existing report. `requirements`
     (id -> linked scripts) join the report's tracked requirements.
+
+    `commit` is the commit the files came from; `source` which of the
+    workspace's files ran ("in work", "checked in" or "uploaded"), and
+    `edited` (script -> files) those of each script's closure with edits
+    that weren't committed. `uploaded` ({"device", "commit_known"}) says
+    the files came from a client's worktree. Runs record them: what ran
+    is the run's own copy of its files, whatever was committed.
 
     Returns the run ids. Raises QueueError if nothing can run and there
     are no requirements to track: requirements without tests yet are
@@ -114,10 +121,14 @@ def add_plan(conn, root, report_id, plan, requirements=None, context=None, owner
             "runs": len(runs),
             **({"by": owner} if owner else {}),
             **({"commit": commit} if commit else {}),
+            **({"source": source} if source else {}),
         }],
     )
 
-    extra = {"commit": commit} if commit else {}
+    extra = {**({"commit": commit} if commit else {}),
+             **({"source": source} if source else {}),
+             **({"uploaded": uploaded} if uploaded else {})}
+    edited = edited or {}
     return jobs.enqueue_plan(
         conn, root, report_id, plan, owner=owner,
         extra_for=lambda sp: {
@@ -125,6 +136,7 @@ def add_plan(conn, root, report_id, plan, requirements=None, context=None, owner
                 id: v["text_hash"] for id, v in
                 requirement_versions(conn, sp.requirements, context).items()},
             **extra,
+            **({"edited": edited[sp.script]} if edited.get(sp.script) else {}),
         },
     )
 
@@ -138,7 +150,7 @@ def default_name(plan):
 
 
 def queue_plan(conn, root, plan, name=None, context=None, template=None, owner=None,
-               commit=None):
+               commit=None, source=None, edited=None, uploaded=None):
     """Queue every run of `plan` under one new report, tracking the
     requirements it covers: the one-step path from a selection. `owner`
     owns the new report.
@@ -151,7 +163,8 @@ def queue_plan(conn, root, plan, name=None, context=None, template=None, owner=N
     report_id = create_report(root, plan.workspace, name or default_name(plan),
                               plan.uut_versions, template, owner=owner)
     return report_id, add_plan(conn, root, report_id, plan, plan.requirements, context,
-                               owner=owner, commit=commit)
+                               owner=owner, commit=commit, source=source, edited=edited,
+                               uploaded=uploaded)
 
 
 def reports_for(root, workspace):
@@ -164,22 +177,26 @@ def reports_for(root, workspace):
 
 
 def passed_combinations(root, report_id):
-    """(script, environment, variation) whose latest run in the report
-    passed on the report's current UUT versions (an outdated pass isn't)"""
+    """(script, environment, variation) -> the closure hash of its latest
+    run in the report, for those that passed on the report's current UUT
+    versions (an outdated pass isn't). A plan counts a pass only for the
+    same files (see planning.build_plan)."""
     report = store.load_report(root, report_id)
     by_key = rollup.history(store.list_runs(root, report_id))
     return {
-        key for key, runs in by_key.items()
+        key: runs[0].get("closure_hash") for key, runs in by_key.items()
         if runs[0].get("outcome") == "pass" and not rollup.stale_versions(report, runs[0])
     }
 
 
 def queue_script(conn, root, workspace_root, script, text=None,
-                 environment=None, versions=None, workspace="", owner=None, commit=None):
+                 environment=None, versions=None, workspace="", owner=None, commit=None,
+                 source=None):
     """Queue one script, in one environment, as a new report.
 
     The environment defaults to the first the script declares. Every
-    variation is queued. `text` overrides the script's content on disk.
+    variation is queued. `text` overrides the script's content on disk
+    (the run's source is then "uploaded"; else `source`).
     Returns (report_id, first run id).
     """
 
@@ -199,7 +216,8 @@ def queue_script(conn, root, workspace_root, script, text=None,
         texts={script: text} if text is not None else None,
     )
     jobs.check_runnable(plan)  # a script must run: there's nothing to track
-    report_id, run_ids = queue_plan(conn, root, plan, owner=owner, commit=commit)
+    report_id, run_ids = queue_plan(conn, root, plan, owner=owner, commit=commit,
+                                    source="uploaded" if text is not None else source)
     return report_id, run_ids[0]
 
 
@@ -251,7 +269,7 @@ def rerun(conn, root, report_id, run_id, force=False, owner=None):
             id: v["text_hash"] for id, v in requirement_versions(
                 conn, run["requirement_versions"],
                 report.get("requirement_context")).items()}
-    for kept in ("workspace", "source", "commit"):
+    for kept in ("workspace", "source", "commit", "edited", "uploaded"):
         if kept in run:
             extra[kept] = run[kept]
     return jobs.enqueue(conn, root, report_id, run["script"], files,

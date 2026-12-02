@@ -23,6 +23,7 @@
     </div>
     <div class="ui-toolbar">
       {% if run.non_identical %}{{ ui.badge("Not identical", "warning", outline=True) }}{% endif %}
+      {% if run.edited %}<span title="Ran with edits that weren't committed: {{ run.edited | join(', ') }}">{{ ui.badge("Uncommitted edits", "neutral", outline=True) }}</span>{% endif %}
       {% if running_since %}<span class="duration elapsed" data-since="{{ running_since }}" data-now="{{ now }}" title="Running for">{{ running_for }}</span>{% endif %}
       {{ outcomes.outcome(status) }}
       {% if scratch %}
@@ -47,6 +48,15 @@
 
   {% set facts = [] %}
   {% set _ = facts.append(("Script", ui.ident(run.script))) %}
+  {% if run.commit or run.source %}
+    {% set words = {"in work": "as on disk", "checked in": "as committed", "uploaded": "uploaded"} %}
+    {% set source %}{% if run.commit %}<span class="ui-mono ui-text-caption" title="{{ run.commit }}">{{ run.commit[:12] }}</span>
+      {%- if run.uploaded and not run.uploaded.commit_known %} <span class="ui-text-caption">(not on the server)</span>{% endif %}{% endif %}
+      {%- if run.uploaded %}{{ " · " if run.commit }}uploaded from {{ run.uploaded.device or "a client" }}{% endif %}
+      {%- if run.source %}{{ " · " if run.commit }}{{ words[run.source] or run.source }}{% endif %}
+      {%- if run.edited %}, with edits that weren't committed: {% for f in run.edited %}{{ ui.ident(f) }}{% if not loop.last %} {% endif %}{% endfor %}{% endif %}{% endset %}
+    {% set _ = facts.append(("Files from", source)) %}
+  {% endif %}
   {% if run.environment %}{% set _ = facts.append(("Environment", ui.ident(run.environment))) %}{% endif %}
   {% for uut, version in (run.uut_versions or {}).items() %}
     {% set installed = (" · " ~ run.installed[uut].action) if run.installed and run.installed[uut] else "" %}
@@ -72,6 +82,10 @@
   {% if files %}
     {% set links %}{% for name in files %}<a href="{{ url_for('reports.run_file', report_id=run.report_id, run_id=run.id, name=name) }}" class="ui-mono">{{ name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}{% endset %}
     {% set _ = facts.append(("Files", links)) %}
+  {% endif %}
+  {% if touched %}
+    {% set values_link %}<a href="{{ url_for('reports.run_values', report_id=run.report_id, run_id=run.id) }}">{{ touched | length }} value{{ '' if touched | length == 1 else 's' }} read or written</a>{% if fixed_values %} {{ ui.badge(fixed_values ~ ' fixed', 'warning') }}{% endif %}{% endset %}
+    {% set _ = facts.append(("Values", values_link)) %}
   {% endif %}
   {% if run.identity %}{% set _ = facts.append(("Identity", '<span class="ui-mono ui-text-caption">' | safe ~ run.identity ~ '</span>' | safe)) %}{% endif %}
   {% if run.rerun_of %}
@@ -121,21 +135,6 @@
       {%- if c.message %} <span class="ui-step__fail">{{ c.message }}</span>{% endif %}</li>
     {% endfor %}
   </ul>
-  {% endcall %}
-  {% endif %}
-
-  {% if touched %}
-  {% call ui.section("Values touched", subtitle="Every ref this run read or wrote, and how") %}
-  {% call ui.table(["Ref", "Path", "Operations", {"label": "Steps", "align": "end"}]) %}
-    {% for c in touched %}
-    <tr>
-      <td><span class="ui-mono">{{ c.name }}</span></td>
-      <td>{{ ui.ident(c.path) }}{% if c.type %} <span class="ui-text-caption">{{ c.type }}</span>{% endif %}</td>
-      <td>{% for op in c.operations %}{{ ui.badge(op, "warning" if op == "fix" else "neutral", outline=op == "read") }} {% endfor %}</td>
-      <td class="ui-end ui-number ui-mono">{{ c.steps | join(", ") }}</td>
-    </tr>
-    {% endfor %}
-  {% endcall %}
   {% endcall %}
   {% endif %}
 </div>

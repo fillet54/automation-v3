@@ -1263,7 +1263,7 @@ class TestWorkerAgainstServer(unittest.TestCase):
         page = self.http.get(f"/reports/{report_id}").get_data(True)
         self.assertIn(": pass on lm LUM099, not the report's versions", page)
         self.assertIn("1 outdated", page)
-        self.assertEqual(report_runs.passed_combinations(self.root, report_id), set())
+        self.assertEqual(report_runs.passed_combinations(self.root, report_id), {})
         dialog = self.http.get("/runner/new", query_string={
             "report": report_id, "script": "BRA/tc.rst"}).get_data(True)
         self.assertIn("Add 1 run to the report", dialog)
@@ -1401,21 +1401,52 @@ class TestWorkerAgainstServer(unittest.TestCase):
         (run,) = scratch_service.scratch_runs(self.root)
         self.assertEqual(run["variation"]["name"], "low")
 
-    def test_reports_run_what_is_checked_in(self):
+    def test_reports_run_the_files_on_disk_unless_asked_for_as_committed(self):
         self.edit("plain/pass.rst", FAILING)
-        dialog = self.http.get("/runner/new", query_string={
-            "workspace": self.branch, "script": "plain/pass.rst"}).get_data(True)
-        self.assertIn("Edits that aren&#39;t checked in", dialog)
         ids = self.queue("plain/pass.rst")
+        self.assertEqual(self.worker.work_once(), "fail")  # the edit ran
+        run = store.load_run(self.root, ids["report_id"], ids["run_id"])
+        self.assertEqual(run["source"], "in work")
+
+        ids = self.queue("plain/pass.rst", files="checked in")
         self.assertEqual(self.worker.work_once(), "pass")
         files = store.read_closure(self.root, ids["report_id"], ids["run_id"])
         self.assertNotIn("Verify", files["plain/pass.rst"])
 
-    def test_a_script_not_checked_in_cant_go_in_a_report(self):
+    def test_the_queue_dialog_records_the_edits_a_run_had(self):
+        self.edit("plain/pass.rst", FAILING)
+        response = self.http.post("/runner/queue", data={
+            "workspace": self.branch, "script": "plain/pass.rst"})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        report_id = response.headers["Location"].rsplit("/", 1)[-1]
+        (run,) = store.list_runs(self.root, report_id)
+        self.assertEqual((run["source"], run["edited"]), ("in work", ["plain/pass.rst"]))
+        self.assertRegex(run["commit"], "^[0-9a-f]{40}$")  # the commit the edits sit on
+        self.assertEqual(self.worker.work_once(), "fail")
+        page = self.http.get(f"/reports/{report_id}/runs/{run['id']}").get_data(True)
+        self.assertIn("Uncommitted edits", page)
+        self.assertIn("as on disk, with edits that weren", page)
+        report = self.http.get(f"/reports/{report_id}").get_data(True)
+        self.assertIn("<em>(uncommitted edits)</em>", report)  # in the scripts table
+
+    def test_a_pass_with_other_files_doesnt_count(self):
+        response = self.http.post("/runner/queue", data={
+            "workspace": self.branch, "script": "plain/pass.rst"})
+        report_id = response.headers["Location"].rsplit("/", 1)[-1]
+        self.assertEqual(self.worker.work_once(), "pass")
+        again = {"report": report_id, "script": "plain/pass.rst"}
+        self.assertIn("Run again what already passed",
+                      self.http.get("/runner/new", query_string=again).get_data(True))
+        self.edit("plain/pass.rst", "(Verify 2 = 2)")
+        self.assertNotIn("Run again what already passed",
+                         self.http.get("/runner/new", query_string=again).get_data(True))
+
+    def test_a_script_never_checked_in_runs_unless_asked_for_as_committed(self):
         self.edit("plain/new.rst", PASSING)
-        dialog = self.http.get("/runner/new", query_string={
-            "workspace": self.branch, "script": "plain/new.rst"}).get_data(True)
-        self.assertIn("not checked in yet", dialog)
+        query = {"workspace": self.branch, "script": "plain/new.rst"}
+        self.assertIn("Queue 1 run", self.http.get("/runner/new", query_string=query).get_data(True))
+        committed = self.http.get("/runner/new", query_string={**query, "files": "checked in"})
+        self.assertIn("not checked in yet", committed.get_data(True))
 
     def test_a_run_page_rolls_up_the_time_of_what_is_nested(self):
         self.edit("plain/rows.rst", rvt(

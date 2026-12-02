@@ -85,7 +85,7 @@ class TestLocalClient(unittest.TestCase):
         page = self.page(f"/workspace/{self.branch}/view?path=plain/pass.rst")
         self.assertIn("The brake <strong class=\"shall\">shall [R1]</strong> hold", page)
         self.assertIn("Queue on the central server", page)
-        self.assertIn('action="http://server/runner/new"', page)
+        self.assertIn('action="/runner/stage"', page)
 
     def test_run_in_scratch_on_the_central_server(self):
         response = self.http.post("/scratch/run", data={
@@ -109,6 +109,65 @@ class TestLocalClient(unittest.TestCase):
         self.assertNotEqual(newest["id"], run["id"])
         self.assertIn("(Wait 3)", store.read_closure(
             self.central.reports, scratch_service.SCRATCH, newest["id"])["plain/pass.rst"])
+
+    def stage(self, **form):
+        """Queue… from the client: the central server's dialog on the staged
+        files, as Ann's browser gets it"""
+        response = self.http.post("/runner/stage", data={
+            "workspace": self.branch, "script": "plain/pass.rst", **form})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        url = response.headers["Location"]
+        self.assertRegex(url, r"^http://[^/]+/runner/new\?upload=")
+        return url[url.index("/runner/"):]
+
+    def test_queue_in_a_report_with_the_edits_on_this_machine(self):
+        # a commit of Ann's own, never pushed
+        gitutil.check_output_no_stderr(["git", "commit", "-q", "--allow-empty", "-m", "Mine"],
+                                       cwd=self.tmp / "clone")
+        ann = self.central.client("ann@example.com")
+        dialog = ann.get(self.stage()).get_data(True)
+        self.assertIn("Edited", dialog)  # the row's badge
+        self.assertIn('name="files" value="in work" checked', dialog)
+        self.assertIn("a new report", dialog)  # the report is picked here
+        upload = dialog.split('name="upload" value="')[1].split('"')[0]
+
+        response = ann.post("/runner/queue", data={
+            "upload": upload, "workspace": self.branch, "script": "plain/pass.rst"})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        (report,) = store.list_reports(self.central.reports)
+        (run,) = store.list_runs(self.central.reports, report["id"])
+        self.assertIn("(Wait 3)", store.read_closure(
+            self.central.reports, report["id"], run["id"])["plain/pass.rst"])
+        self.assertEqual((run["source"], run["edited"]), ("in work", ["plain/pass.rst"]))
+        self.assertEqual(run["uploaded"]["commit_known"], False)  # Ann's clone, never pushed
+        page = ann.get(f"/reports/{report['id']}/runs/{run['id']}").get_data(True)
+        self.assertIn("(not on the server)", page)
+
+        # As committed, into the same report
+        dialog = ann.get(self.stage() + "&files=checked+in").get_data(True)
+        upload = dialog.split('name="upload" value="')[1].split('"')[0]
+        response = ann.post("/runner/queue", data={
+            "upload": upload, "workspace": self.branch, "script": "plain/pass.rst",
+            "report": report["id"], "files": "checked in"})
+        self.assertEqual(response.status_code, 302, response.get_data(True))
+        newest = store.list_runs(self.central.reports, report["id"])[-1]
+        self.assertNotIn("(Wait 3)", store.read_closure(
+            self.central.reports, report["id"], newest["id"])["plain/pass.rst"])
+        self.assertNotIn("edited", newest)
+
+    def test_an_upload_is_only_its_stagers(self):
+        url = self.stage()
+        bob = self.central.client("bob@example.com")
+        self.assertEqual(bob.get(url).status_code, 404)
+
+    def test_an_upload_goes_only_in_a_report_of_its_branch(self):
+        from automationv3.services.reports.runs import create_report
+        other = create_report(self.central.reports, "elsewhere", "Other", {}, None,
+                              owner="ann@example.com")
+        ann = self.central.client("ann@example.com")
+        response = ann.get(self.stage() + f"&report={other}")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("switch to elsewhere", response.get_data(True))
 
     def test_run_in_scratch_on_this_machine_stays_here(self):
         response = self.http.post("/scratch/run", data={

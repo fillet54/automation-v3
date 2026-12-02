@@ -23,16 +23,20 @@ from flask import (
 
 from ..framework.planning import build_plan
 from ..services import jobs as models
+from ..services import scratch as scratch_service
+from ..services import uploads
 from ..services.reports import runs as report_runs
 from ..services.reports import export, store
 from ..services.requirements import links
 from ..services.requirements import models as requirement_models
 from ..services.reports import access
 from .auth import WORKER_API, can_change, mine_only, owner_email
+from .client_mode import central_client
 from .context import (  # noqa: F401
     checked_in_root,
     live_environments,
     reports_root,
+    uploads_root,
     workspace_root,
     workspaces,
 )
@@ -41,10 +45,23 @@ from .db import get_db
 jobqueue = Blueprint("jobqueue", __name__)
 
 
-def in_work(plan):
+def files_choice(args):
+    """Which of the workspace's files a queue request runs: IN_WORK (as
+    they are on disk, the default) or CHECKED_IN (as committed)"""
+    files = args.get("files")
+    return scratch_service.CHECKED_IN if files == scratch_service.CHECKED_IN \
+        else scratch_service.IN_WORK
+
+
+def in_work(plan, upload=None):
     """script -> the files of its closure with edits that aren't checked
-    in, for the plan's scripts that have any: the checked-in version runs"""
-    edited = workspaces().edited(plan.workspace) if plan.workspace else set()
+    in, for the plan's scripts that have any (they run with those edits
+    unless the request asks for the files as committed). For a staged
+    upload, those its client said were edited."""
+    if upload is not None:
+        edited = set(upload["edited"])
+    else:
+        edited = workspaces().edited(plan.workspace) if plan.workspace else set()
     out = {}
     for s in plan.scripts:
         files = [s.script, *(s.closure.load_order[:-1] if s.closure else [])]
@@ -99,21 +116,56 @@ def target_report(args):
     return report
 
 
+def staged_upload(args):
+    """The client's staged upload a queue dialog plans from (its `upload`
+    argument, see services/uploads.py), or None. Only whoever staged it
+    may use it."""
+    id = args.get("upload")
+    if not id:
+        return None
+    return uploads.load(uploads_root(), id, owner_email()) or \
+        abort(404, "That upload is gone (they're kept a day): queue again from the client")
+
+
+def disk_root(args):
+    """The files on disk a queue request's plan reads: its upload's, or its
+    workspace's (the report's, when adding to one). None if there are none."""
+    upload = staged_upload(args)
+    if upload is not None:
+        return upload["disk"]
+    report = target_report(args)
+    return workspace_root(report["workspace"] if report else args.get("workspace", ""))
+
+
 def plan_from(args):
     """The plan for a queue dialog request (query string or form). Adding
     to a report uses its workspace, defaults to its UUT versions and
-    leaves out combinations that already passed there."""
+    leaves out combinations that already passed there. With a client's
+    staged upload, the plan reads its files instead of the workspace's."""
     report = target_report(args)
-    workspace = report["workspace"] if report else args.get("workspace", "")
-    on_disk = workspace_root(workspace)
-    if on_disk is None:
-        abort(404)
+    upload = staged_upload(args)
     conn = get_db()
-    links.refresh(conn, workspace, on_disk)
-    # Reports run what is checked in; scratch runs what's on disk
-    root = checked_in_root(workspace)
-    if root is None:
-        abort(409, f"Nothing is checked in on {workspace} yet")
+    checked_in = files_choice(args) == scratch_service.CHECKED_IN
+    if upload is not None:
+        workspace = upload["workspace"]
+        if report and report.get("workspace") != workspace:
+            abort(409, f"The report is on {report.get('workspace')}, the files are from "
+                       f"{workspace}: switch to {report.get('workspace')} and queue again")
+        on_disk = upload["disk"]
+        root = upload["committed"] if checked_in else on_disk
+        linked = links.scan(root)
+    else:
+        workspace = report["workspace"] if report else args.get("workspace", "")
+        on_disk = workspace_root(workspace)
+        if on_disk is None:
+            abort(404)
+        links.refresh(conn, workspace, on_disk)
+        linked = links.scripts_by_requirement(conn, workspace)
+        # The files as they are on disk, edits included, unless the request
+        # asks for them as committed
+        root = checked_in_root(workspace) if checked_in else on_disk
+        if root is None:
+            abort(409, f"Nothing is checked in on {workspace} yet")
 
     # A report's versions are fixed for its additions (change them on the
     # report); only a UUT it has no version for yet can be picked
@@ -131,7 +183,7 @@ def plan_from(args):
         versions=versions,
         variations=set(args.getlist("variation")) if configured else None,
         filter_source=args.get("filter", ""),
-        links=links.scripts_by_requirement(conn, workspace),
+        links=linked,
         passed=(report_runs.passed_combinations(reports_root(), report["id"])
                 if report else None),
         rerun_passed=set(args.getlist("rerun")),
@@ -144,8 +196,8 @@ def plan_from(args):
         if live and live != plan.environments:
             plan = build_plan(workspace, root, environments=live, **options)
     for s in plan.scripts:
-        if s.skipped == "script not found" and (on_disk / s.script).is_file():
-            s.skipped = "not checked in yet: commit it, or run it in scratch"
+        if checked_in and s.skipped == "script not found" and (on_disk / s.script).is_file():
+            s.skipped = "not checked in yet: commit it, or run the files as on disk"
     return plan
 
 
@@ -153,12 +205,18 @@ def render_dialog(plan, report=None, errors=()):
     template = "queue_new.html"
     if request.headers.get("HX-Request"):
         template = "partials/queue_form.html"
+    upload = staged_upload(request.values)
     return render_template(
         template,
         plan=plan,
         report=report,
+        upload=upload,
+        # An upload's dialog picks the report: those of its branch the user can add to
+        reports=[r for r in report_runs.reports_for(reports_root(), plan.workspace)
+                 if can_change(r)] if upload else [],
         runs=plan.runs(),
-        in_work=in_work(plan),
+        in_work=in_work(plan, upload),
+        files=files_choice(request.values),
         live=live_environments(),
         errors=[*errors, *plan.errors],
     )
@@ -175,27 +233,38 @@ def queue():
     """Queue the dialog's selection as a new report, or add it to the
     report it targets: requirements added there are tracked, tests added
     on their own are not"""
-    # Run what was pushed last: a mirror fetches first (worktrees are current)
-    try:
-        workspaces().refresh(request.form.get("workspace"))
-    except RuntimeError as e:
-        current_app.logger.warning("Fetching before queuing failed: %s", e)
+    upload = staged_upload(request.form)
+    if upload is None:
+        # Run what was pushed last: a mirror fetches first (worktrees are current)
+        try:
+            workspaces().refresh(request.form.get("workspace"))
+        except RuntimeError as e:
+            current_app.logger.warning("Fetching before queuing failed: %s", e)
     plan = plan_from(request.form)
     report = target_report(request.form)
-    commit = workspaces().commit(plan.workspace)
-    # A new report verifies the requirements its workspace does
-    context, _ = requirement_models.workspace_context(get_db(), workspace_root(plan.workspace))
+    commit = upload["commit"] if upload else workspaces().commit(plan.workspace)
+    files = files_choice(request.form)
+    source = dict(source=files,
+                  edited=in_work(plan, upload) if files == scratch_service.IN_WORK else {})
+    if upload is not None:
+        # From a client's worktree: the commit may never have been pushed
+        source["uploaded"] = {"device": upload.get("device"),
+                              "commit_known": bool(commit) and workspaces().has_commit(commit)}
+    # A new report verifies the requirements its workspace does, and uses
+    # its template: the server's copy of the branch, if it has one
+    on_disk = workspace_root(plan.workspace) or disk_root(request.form)
+    context, _ = requirement_models.workspace_context(get_db(), on_disk)
     try:
         if report is None:
             report_id, _ = report_runs.queue_plan(
                 get_db(), reports_root(), plan, context=context,
-                template=export.find_template(workspace_root(plan.workspace)),
-                owner=owner_email(), commit=commit)
+                template=export.find_template(on_disk),
+                owner=owner_email(), commit=commit, **source)
         else:
             report_id = report["id"]
             tracked = plan.requirements if request.form.getlist("requirement") else {}
             report_runs.add_plan(get_db(), reports_root(), report_id, plan, tracked, context,
-                            owner=owner_email(), commit=commit)
+                            owner=owner_email(), commit=commit, **source)
     except models.QueueError as e:
         return render_dialog(plan, report, e.errors)
     target = url_for("reports.report", report_id=report_id)
@@ -206,20 +275,50 @@ def queue():
     return redirect(target)
 
 
+@jobqueue.route("/stage", methods=["POST"])
+def stage():
+    """The local client's Queue…: stage the scripts' files on the central
+    server (as on disk and as committed, with which are edited) and go to
+    its queue dialog on them, to pick the report and the rest there"""
+    from ..services import client
+    central = central_client()
+    if central is None:
+        abort(404)
+    workspace, scripts = request.form.get("workspace", ""), request.form.getlist("script")
+    on_disk = workspace_root(workspace)
+    if on_disk is None or not scripts:
+        abort(404)
+    try:
+        files = client.upload_files(on_disk, scripts)
+        committed = client.committed_files(checked_in_root(workspace), scripts)
+        staged = central.stage(workspace, scripts, files, committed,
+                               edited=workspaces().edited(workspace) & set(files),
+                               commit=workspaces().commit(workspace))
+    except client.ClientError as e:
+        abort(400, str(e))
+    url = staged["url"]
+    if files_choice(request.form) == scratch_service.CHECKED_IN:
+        url += "&files=checked+in"
+    return redirect(url)
+
+
 @jobqueue.route("/jobs", methods=["POST"])
 def queue_job():
     """Queue a script as a new report.
 
     JSON body: workspace (branch name), script (path relative to its scripts
-    root), and optionally text (content overriding the file), environment
-    and uut_versions (uut name -> version id).
+    root), and optionally files ("in work", the default: as on disk; or
+    "checked in"), text (content overriding the file), environment and
+    uut_versions (uut name -> version id).
     """
     data = request.json or {}
     try:
         workspaces().refresh(data.get("workspace"))
     except RuntimeError as e:
         current_app.logger.warning("Fetching before queuing failed: %s", e)
-    root = checked_in_root(data.get("workspace"))
+    files = files_choice(data)
+    root = (checked_in_root if files == scratch_service.CHECKED_IN
+            else workspace_root)(data.get("workspace"))
     if root is None or not data.get("script"):
         return jsonify({"errors": ["a known workspace and a script are required"]}), 400
     try:
@@ -234,6 +333,7 @@ def queue_job():
             workspace=data["workspace"],
             owner=owner_email(),
             commit=workspaces().commit(data["workspace"]) if data.get("text") is None else None,
+            source=files,
         )
     except models.QueueError as e:
         return jsonify({"errors": e.errors}), 400

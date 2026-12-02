@@ -115,6 +115,11 @@ class MirrorWorkspaces:
 
     checked_in = root  # on the server, the files are what was pushed
 
+    def has_commit(self, commit):
+        """Whether the mirror holds `commit` (it was pushed)"""
+        return bool(commit) and (self.path / "HEAD").exists() and \
+            gitrepo.has_commit(self.repository(), commit)
+
     def edited(self, name):
         return set()
 

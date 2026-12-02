@@ -30,6 +30,12 @@ def reports_root():
     return current_app.config["REPORTS_PATH"]
 
 
+def uploads_root():
+    """Where clients' staged uploads are kept (services/uploads.py): UPLOADS_PATH,
+    else uploads/ beside DB_PATH"""
+    return cache_dir(current_app.config, "UPLOADS_PATH", "uploads")
+
+
 def workspaces():
     """The app's workspace source (services/workspace.py): WORKSPACES, else
     the worktrees of WORKSPACE_PATH"""
@@ -46,7 +52,7 @@ def workspace_root(name):
 
 
 def checked_in_root(name):
-    """The scripts folder of branch `name` as checked in, which reports run; None
+    """The scripts folder of branch `name` as checked in; None
     for an unknown branch or one with nothing committed"""
     return workspaces().checked_in(name) if name else None
 

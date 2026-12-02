@@ -94,7 +94,11 @@ class Closure:
 
     @property
     def hash(self):
-        ordered = [[path, self.files[path]] for path in self.load_order]
+        """The closure's files in load order, hashed: what makes it the same
+        test. Line endings don't count (a Windows checkout's CRLF is the
+        same script as LF); everything else, prose included, does."""
+        ordered = [[path, self.files[path].replace("\r\n", "\n")]
+                   for path in self.load_order]
         return hashlib.sha256(json.dumps(ordered).encode()).hexdigest()
 
 

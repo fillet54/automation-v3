@@ -6,13 +6,20 @@
       hx-swap="outerHTML">
   <input type="hidden" name="workspace" value="{{ plan.workspace }}">
   <input type="hidden" name="configured" value="1">
-  {% if report %}<input type="hidden" name="report" value="{{ report.id }}">{% endif %}
+  {% if upload %}<input type="hidden" name="upload" value="{{ upload.id }}">
+  {% elif report %}<input type="hidden" name="report" value="{{ report.id }}">{% endif %}
   {% for req in plan.requirements %}<input type="hidden" name="requirement" value="{{ req }}">{% endfor %}
   {% for s in request.values.getlist('script') %}<input type="hidden" name="script" value="{{ s }}">{% endfor %}
 
   <div class="ui-facts">
-    {% if report %}<span>Adding to {{ ui.ident(report.name or report.id[:8], url_for('reports.report', report_id=report.id), plain=True) }}</span>{% endif %}
+    {% if upload %}
+    {#- From a client's worktree: which report it goes in is picked here #}
+    {% set options = [("", "a new report")] %}
+    {% for r in reports %}{% set _ = options.append((r.id, r.name or r.id[:8])) %}{% endfor %}
+    <label class="ui-row">Queue in {{ ui.select("report", options, selected=report.id if report else "") }}</label>
+    {% elif report %}<span>Adding to {{ ui.ident(report.name or report.id[:8], url_for('reports.report', report_id=report.id), plain=True) }}</span>{% endif %}
     <span>Workspace {{ ui.ident(plan.workspace) }}</span>
+    {% if upload %}<span>Files from {{ upload.device or "your machine" }}{% if upload.commit %}, on {{ ui.ident(upload.commit[:12]) }}{% endif %}</span>{% endif %}
     {% if plan.requirements %}{% set ids = plan.requirements | list %}
     <span>Requirements {% for r in ids[:8] %}{{ ui.ident(r) }} {% endfor %}{% if ids | length > 8 %}and {{ ids | length - 8 }} more{% endif %}</span>{% endif %}
   </div>
@@ -26,18 +33,22 @@
   {% endcall %}
   {% endif %}
 
-  {% if in_work %}
-  {% call ui.alert("info", title="Edits that aren't checked in") %}
-    Reports run what is checked in, so these run as committed, not as they are on disk:
-    <ul class="ui-plain-list">{% for script, files in in_work.items() %}<li>{{ ui.ident(script) }}{% if files != [script] %}: {% for f in files %}{{ ui.ident(f) }} {% endfor %}{% endif %}</li>{% endfor %}</ul>
-    Commit them first, or try them in scratch.
-  {% endcall %}
-  {% endif %}
-
   {% if errors %}
   {% call ui.alert("danger", title="Can't queue yet") %}
     <ul class="ui-plain-list">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul>
   {% endcall %}
+  {% endif %}
+
+  {#- Which files run: only asked when some have edits that aren't checked in (each such script is marked below) #}
+  {% if in_work or files == "checked in" %}
+  {% call ui.fieldset("Files", "Some scripts here, or files they load, have edits that aren't checked in.") %}
+    <div class="ui-row">
+      <label class="ui-check"><input type="radio" name="files" value="in work"{% if files != "checked in" %} checked{% endif %}><span>As on disk, edits included</span></label>
+      <label class="ui-check"><input type="radio" name="files" value="checked in"{% if files == "checked in" %} checked{% endif %}><span>As committed</span></label>
+    </div>
+  {% endcall %}
+  {% else %}
+  <input type="hidden" name="files" value="{{ files }}">
   {% endif %}
 
   {% call ui.grid(3) %}
@@ -83,7 +94,22 @@
   {% call ui.table(["Script", "Requirements", "Environments", "Variations"]) %}
     {% for s in plan.scripts %}
     <tr style="vertical-align: top;">
-      <td>{{ ui.ident(s.script, plain=True) }}</td>
+      <td>{{ ui.ident(s.script, plain=True) }}
+        {%- if s.script in in_work %}
+        <span class="ed-in-work">
+          <button type="button" class="ed-in-work__badge" aria-haspopup="dialog" title="Edits that aren't checked in: show which"
+                  onclick="this.nextElementSibling.showModal()">{{ ui.badge("Edited", tone="warning") }}</button>
+          <dialog class="ed-dialog ed-in-work-dialog" aria-label="Edits in {{ s.script }}">
+            <div class="ed-dialog__form">
+              <h2 class="ed-dialog__title">Edits that aren't checked in</h2>
+              <ul class="ui-plain-list">{% for f in in_work[s.script] %}<li>{{ ui.ident(f) }}</li>{% endfor %}</ul>
+              <p class="ed-dialog__note ui-muted">{% if files == "checked in" %}It runs as committed, without these edits.{% else %}It runs with these edits; the run notes them and keeps its own copy of the files.{% endif %}
+                The <strong>Files</strong> choice above picks for every script.</p>
+              <div class="ui-row ed-dialog__foot"><button type="button" class="ui-btn ui-btn--secondary" onclick="this.closest('dialog').close()">Close</button></div>
+            </div>
+          </dialog>
+        </span>
+        {%- endif %}</td>
       <td>{% for r in s.requirements %}{{ ui.ident(r) }} {% endfor %}</td>
       <td>
         {% if s.skipped %}<span class="ui-tone-danger">Skipped: {{ s.skipped }}</span>

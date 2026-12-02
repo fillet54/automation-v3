@@ -1,7 +1,9 @@
 {% import "ui/components.html" as ui %}
-{#- The script or a file it loads has edits that aren't checked in: show either, or what changed. Drawn in the
-    script view for the checked-in and changes views; for the default view (in work) the script view asks for it
-    after it shows (workspace.in_work), since finding the edited files is slow in a large repository. #}
+{#- The script or a file it loads has edits that aren't checked in: a badge in the script bar (partials/script_view.html)
+    that opens a dialog saying which, what runs, and switching between the files in work, as checked in, or the
+    changes. Drawn with the script view for the checked-in and changes views; for the default view (in work) the
+    script view asks for it after it shows (workspace.in_work), since finding the edited files is slow in a large
+    repository. A badge, not a banner: nothing below it moves when it arrives. #}
 {% if in_work %}
 {% set items = [] %}
 {% for kind, label in [("in work", "In work"), ("checked in", "Checked in"), ("changes", "Changes")] %}
@@ -10,11 +12,22 @@
                            "attrs": {"hx-get": url_for('workspace.view', id=workspace.id, path=path, variation=variation_name, files=kind if kind != "in work" else None, report=target or None),
                                      "hx-target": "#content", "hx-swap": "outerHTML", "hx-push-url": href}}) %}
 {% endfor %}
-<div class="ui-in-work">
-  {{ ui.badge("Edited", tone="warning") }}
-  <span>{% if in_work == [path] %}This script has{% else %}{% for f in in_work %}{{ ui.ident(f) }}{% if not loop.last %}, {% endif %}{% endfor %} {{ "has" if in_work | length == 1 else "have" }}{% endif %}
-    edits that aren't checked in. Scratch runs whichever you pick; reports run what's checked in.</span>
-  <span class="ui-spacer"></span>
-  {{ ui.segmented(items, label="Which files") }}
-</div>
+{% set labels = {"in work": "Edited", "checked in": "Viewing as checked in", "changes": "Viewing the changes"} %}
+<span class="ed-in-work">
+  <button type="button" class="ed-in-work__badge" aria-haspopup="dialog"
+          title="Edits that aren't checked in: show which" onclick="this.nextElementSibling.showModal()">
+    {{- ui.badge(labels[files] or "Edited", tone="warning") -}}
+  </button>
+  <dialog class="ed-dialog ed-in-work-dialog" aria-labelledby="ed-in-work-title">
+    <div class="ed-dialog__form">
+      <h2 class="ed-dialog__title" id="ed-in-work-title">Edits that aren't checked in</h2>
+      <p class="ed-dialog__note">{% if in_work == [path] %}This script has edits{% else %}These files have edits{% endif %} that aren't committed:</p>
+      <ul class="ui-plain-list">{% for f in in_work %}<li>{{ ui.ident(f) }}</li>{% endfor %}</ul>
+      <p class="ed-dialog__note ui-muted">Scratch runs and reports run the files as they are on disk, these edits included,
+        unless you pick the files as committed when you queue. A run keeps its own copy of what it ran, and notes the edits.</p>
+      <div class="ui-field"><span class="ui-field__label">Show the file</span>{{ ui.segmented(items, label="Which files") }}</div>
+      <div class="ui-row ed-dialog__foot"><button type="button" class="ui-btn ui-btn--secondary" onclick="this.closest('dialog').close()">Close</button></div>
+    </div>
+  </dialog>
+</span>
 {% endif %}

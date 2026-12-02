@@ -272,6 +272,17 @@ class TestDocumentPages(PagesTestCase):
         done = self.get(f"/runs/{store.list_runs(self.root, self.report_id)[-1]['id']}")
         self.assertNotIn("data-since=", done)  # finished: durations, nothing counting
 
+    def test_a_runs_values_are_a_page_of_their_own(self):
+        run = next(r for r in store.list_runs(self.root, self.report_id)
+                   if r["script"] == "ALM/tc_alm_001.rst")
+        values = f"{self.base}/runs/{run['id']}/values"
+        page = self.get(f"/runs/{run['id']}")
+        self.assertIn(f'href="{values}"', page)  # linked from the run's details
+        self.assertNotIn("Every ref this run read or wrote", page)
+        listed = self.get(f"/runs/{run['id']}/values")
+        self.assertIn("Every ref this run read or wrote", listed)
+        self.assertIn(f"/runs/{run['id']}", listed)  # back to the run
+
     def test_a_frozen_documents_source_is_read_only(self):
         store.set_frozen(self.root, self.report_id, True)
         self.assertIn("readonly", self.get("/source"))

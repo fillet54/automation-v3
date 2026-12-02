@@ -502,6 +502,7 @@ def run(report_id, run_id):
     edit = documents.edit_url(run, *place) if place else None
     edit_at = bool(edit)
     edit = edit or documents.edit_url(run)
+    touched = rollup.touched(events)
     running_since = run.get("started") if not finished else None
     took = seconds_since(running_since) if running_since else None
     return render_template(template, run=run, status=status, finished=finished,
@@ -510,8 +511,19 @@ def run(report_id, run_id):
                            document=document, seen=len(events), errors=errors,
                            files=files, frozen=frozen,
                            rerun_on=", ".join(f"{n} {current[n]['id']}" for n in sorted(stale)),
-                           touched=rollup.touched(events), cleanups=cleanups, starts=starts,
+                           touched=touched,
+                           fixed_values=sum("fix" in c["operations"] for c in touched),
+                           cleanups=cleanups, starts=starts,
                            edit=edit, edit_at=edit_at)
+
+
+@reports.route("/<report_id>/runs/<run_id>/values", methods=["GET"])
+def run_values(report_id, run_id):
+    """Every ref a run read or wrote, and how: kept off the run's own page"""
+    run = store.load_run(root(), report_id, run_id) or abort(404)
+    events = store.read_events(root(), report_id, run_id)
+    return render_template("reports/run_values.html", run=run,
+                           touched=rollup.touched(events))
 
 
 @reports.route("/<report_id>/runs/<run_id>/files/<name>", methods=["GET"])

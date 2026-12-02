@@ -179,6 +179,14 @@ def by_script(cells):
 
 
 @filter
+def edits_note(group):
+    """A quiet note for a script whose latest runs had edits that weren't
+    committed (see services/reports/runs.add_plan), else nothing"""
+    edited = any((c.get("latest") or {}).get("edited") for c in group["cells"])
+    return Rst(" *(uncommitted edits)*" if edited else "")
+
+
+@filter
 def tally(group):
     """How a script's combinations came out, in words: "passed", "all 4
     passed", "1 failed, 1 passed" """

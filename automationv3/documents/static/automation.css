@@ -317,7 +317,10 @@ div.tbd strong:first-child { flex: none; font-size: var(--ui-text-xs); font-weig
 .spec-pager { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--ui-rule); }
 
 /* A script with edits that aren't checked in: which files to show, and the changes */
-.ui-in-work { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--ui-warning) 35%, var(--ui-rule)); border-radius: var(--ui-radius); background: color-mix(in srgb, var(--ui-warning) 7%, var(--ui-paper)); font-size: var(--ui-text-sm); }
+.ed-in-work__badge { display: inline-flex; padding: 0; border: 0; background: none; cursor: pointer; }
+.ed-in-work__badge:hover .ui-badge { filter: brightness(0.95); }
+.ed-in-work-dialog .ed-dialog__form { gap: 12px; }
+.ed-in-work-dialog .ed-dialog__note { margin: 0; }
 .ui-diff-lines { margin: 0; }
 .ui-diff-lines span { display: block; }
 .ui-diff-lines .is-added { background: color-mix(in srgb, var(--ui-success) 14%, transparent); }

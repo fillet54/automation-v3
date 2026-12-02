@@ -105,6 +105,14 @@ def head_commit(repo):
         return None
 
 
+def has_commit(repo, commit):
+    """Whether `repo` holds commit `commit` (a hex id)"""
+    try:
+        return isinstance(repo.get(commit), pygit2.Commit)
+    except (ValueError, TypeError, pygit2.GitError):
+        return False
+
+
 def common_repo(repo):
     """The repository a worktree belongs to (`repo` itself, unless it is a
     linked worktree)"""

@@ -18,9 +18,14 @@ av3u_...`), except the two calls that get one:
                             -> {runs: [{id, script, environment, variation, url}]}
     GET  /api/scratch/<id>                    -> the run: outcome, status, ...
     GET  /api/scratch/<id>/events?after=N     -> {events: [...], finished}
+    POST /api/uploads       {workspace, scripts, files, committed, edited,
+                             commit, device}
+                            -> {id, url}: the queue dialog on the upload
 
 Scratch uploads are a closure's files (path -> text) from the client's
-worktree, as they are on disk. They run only in scratch, never in a report.
+worktree, as they are on disk; they run at once, in scratch. Staged uploads
+(services/uploads.py) carry the files as on disk and as committed, to be
+queued into a report from the dialog at `url`.
 """
 
 import shutil
@@ -36,12 +41,13 @@ from ..framework.uut import uut_types
 from ..services import accounts
 from ..services import jobs as models
 from ..services import scratch as scratch_service
+from ..services import uploads
 from ..services.reports import store
 from ..services.requirements import models as requirement_models
 from ..services.workspace import safe_relative_path as safe_path
 from .auth import (accounts_enabled, current_user, external_url, is_admin, owner_email,
                    send_link, settings)
-from .context import live_environments
+from .context import live_environments, uploads_root
 from .db import get_db
 
 api = Blueprint("api", __name__)
@@ -243,6 +249,46 @@ def scratch():
     root = current_app.config["REPORTS_PATH"]
     runs = [store.load_run(root, scratch_service.SCRATCH, id) for id in run_ids]
     return jsonify({"runs": [run_json(r) for r in runs]}), 201
+
+
+def checked_files(files):
+    """`files` (path -> text) with safe paths, or an error response"""
+    if not isinstance(files, dict):
+        return None, error("files must map paths to text")
+    clean = {safe_path(p): t for p, t in files.items()}
+    if None in clean or not all(isinstance(t, str) for t in clean.values()):
+        return None, error("File paths must be relative, inside the workspace, and text")
+    return clean, None
+
+
+@api.route("/uploads", methods=["POST"])
+def stage_upload():
+    """Stage a client's files to queue into a report: the scripts'
+    closures as on disk (files) and as committed (committed), which of
+    them have edits (edited) and the commit they sit on"""
+    data = body()
+    scripts = data.get("scripts") or []
+    if not data.get("workspace") or not data.get("files") or not scripts:
+        return error("workspace, files (path -> text) and scripts are required")
+    files, failed = checked_files(data["files"])
+    if failed:
+        return failed
+    committed, failed = checked_files(data.get("committed") or {})
+    if failed:
+        return failed
+    everything = list(files.values()) + list(committed.values())
+    if len(files) > MAX_FILES or sum(len(t) for t in everything) > 2 * MAX_BYTES:
+        return error(f"Too much to upload: at most {MAX_FILES} files, "
+                     f"{MAX_BYTES // 1024 // 1024} MB", 413)
+    scripts = [safe_path(s) for s in scripts]
+    if any(s not in files for s in scripts):
+        return error("Every script must be among the files")
+    edited = [safe_path(p) for p in data.get("edited") or []]
+    id = uploads.stage(uploads_root(), owner_email(), data["workspace"], scripts, files,
+                       committed, edited=[p for p in edited if p], commit=data.get("commit"),
+                       device=data.get("device"))
+    return jsonify({"id": id, "url": external_url(
+        "jobqueue.new", upload=id, workspace=data["workspace"], script=scripts)}), 201
 
 
 def scratch_run(run_id):

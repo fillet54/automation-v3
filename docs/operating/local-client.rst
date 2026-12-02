@@ -58,8 +58,15 @@ What belongs to the team stays on the central server:
 - With ``--config``, the editor also has a **Console**, which runs blocks and
   forms against that worker's UUTs as you write them (see
   :doc:`editor`). While it is open, the client's worker takes no jobs.
-- **Queue on the central server…** opens the central server's queue dialog
-  for your branch. Reports run what was pushed, so push first.
+- **Queue on the central server…** sends the script's files to the central
+  server, both as they are on disk and as committed, with which have edits
+  and the commit your worktree is on. It then opens the central server's
+  queue dialog on them. There you pick the report (a new one, or one of
+  your branch's you can add to), the environments, versions and variations,
+  and **Files**: as on disk (the default) or as committed. Nothing needs
+  to be pushed. Each run notes that its files were uploaded, from which
+  machine, and the commit, marked *not on the server* until it is pushed.
+  The staged files are kept for a day.
 
 On the central server, **Run again** on an uploaded run runs the same files
 again, since the worktree they came from is on someone else's machine.
@@ -122,11 +129,10 @@ and exits non-zero unless every run passed.
 ``--uut NAME=VERSION`` picks UUT versions (the newest by default).
 ``--no-wait`` queues the runs and prints their links without waiting.
 
-Uploaded files only ever run in scratch. Each upload is recorded as
+Files ``scratch`` uploads run only in scratch. Each upload is recorded as
 **uploaded**, with the branch your worktree has checked out and the machine
 that sent it, and never counts toward a report. To put a script in a report,
-push it, then queue it on the central server, which runs what was pushed (see
-:doc:`deployment`).
+use **Queue on the central server…** in the local web UI.
 
 To run on your own machine instead, with no server at all, use
 ``automation-v3 run`` (see :doc:`scratch`). Its results stay on your machine.

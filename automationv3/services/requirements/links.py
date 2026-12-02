@@ -24,6 +24,20 @@ def scripts(root):
     return sorted(found)
 
 
+def scan(root):
+    """requirement id -> sorted scripts under `root` referencing it, read
+    straight from the files (for a client's upload, which isn't indexed)"""
+    linked = {}
+    for script in scripts(root):
+        try:
+            refs = requirement_refs((Path(root) / script).read_text(encoding="utf-8"))
+        except Exception:
+            refs = []
+        for ref in refs:
+            linked.setdefault(ref, []).append(script)
+    return linked
+
+
 def refresh(conn, workspace, root):
     """Bring the index for `workspace` up to date with the files on disk"""
     root = Path(root)

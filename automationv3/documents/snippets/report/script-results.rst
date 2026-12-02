@@ -10,7 +10,7 @@
      - Verdict
      - Variations
 % for g in scripts
-   * - {{ g.script }}
+   * - {{ g.script }}{{ g | edits_note }}
      - {{ g.state | verdict }}
      - {{ g | variations }}
 % endfor

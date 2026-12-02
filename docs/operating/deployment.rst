@@ -100,7 +100,8 @@ is a workspace, shown at its latest commit. The server's own account needs read 
 
 Nothing is edited on the server, so there are no in-work files: what you
 see is what was pushed. To run something that isn't pushed yet, use
-scratch from the client.
+scratch from the client, or its **Queue on the central server…**, which
+sends your files to go in a report (see :doc:`local-client`).
 
 The mirror is kept current two ways:
 

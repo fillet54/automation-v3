@@ -240,6 +240,14 @@ def plan_variations(script_plan, selection, predicate, errors, variation_symbols
         script_plan.variations.append(choice)
 
 
+def passed_same(key, passed, closure):
+    """Whether combination `key` already passed with the closure's files
+    (with any files, for a plain set of keys)"""
+    if key not in passed:
+        return False
+    return not isinstance(passed, dict) or passed[key] in (None, closure.hash)
+
+
 def offered(uut, scratch):
     """The versions of `uut` a plan may use"""
     return uut.list_versions() if scratch else uut.report_versions()
@@ -254,9 +262,10 @@ def build_plan(workspace, root, scripts, requirements=None, environments=None,
     pull in their linked scripts. `environments` None selects every
     supported environment. `variations` is None (all) or a set of
     "script::name" keys. `versions` maps UUT name -> version id. `texts`
-    overrides scripts' content on disk. `passed` is a set of (script,
+    overrides scripts' content on disk. `passed` holds the (script,
     environment, variation) already passed, left out unless the script
-    is in `rerun_passed`. A report's plan offers and takes only the
+    is in `rerun_passed`; as a mapping to the closure hash each passed
+    with, only those whose files are the same now are left out. A report's plan offers and takes only the
     versions a report may run on (UUT.report_versions); a `scratch` plan,
     every listed version.
     """
@@ -326,7 +335,7 @@ def build_plan(workspace, root, scripts, requirements=None, environments=None,
         plan_variations(script_plan, variations, predicate, plan.errors,
                         variation_symbols)
         script_plan.passed = [combo for combo in script_plan.expected()
-                              if (script_plan.script, *combo) in passed]
+                              if passed_same((script_plan.script, *combo), passed, closure)]
 
     versions = versions or {}
     for name, ids in plan.uut_choices.items():

@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% import "ui/components.html" as ui %}
+{% set nav_current = "reports" %}
+{% block title %}{{ run.script.split('/')[-1] }} · Values touched{% endblock %}
+
+{#- The refs a run read or wrote: its own page, linked from the run's details #}
+{% block content %}
+<div class="ui-stack">
+  {% set run_url = url_for('reports.run', report_id=run.report_id, run_id=run.id) %}
+  {% if run.report_id == "scratch" %}
+  {% set crumbs = [("Scratch", url_for('scratch.index')), (run.script, run_url), ("Values touched", None)] %}
+  {% else %}
+  {% set crumbs = [("Reports", url_for('reports.index')), (run.report_id[:8], url_for('reports.report', report_id=run.report_id)), (run.script, run_url), ("Values touched", None)] %}
+  {% endif %}
+  {{ ui.page_header("Values touched", subtitle="Every ref this run read or wrote, and how", crumbs=crumbs) }}
+  {% if not touched %}
+  {{ ui.empty("This run read or wrote no values through connectors.") }}
+  {% else %}
+  {% call ui.table(["Ref", "Path", "Operations", {"label": "Steps", "align": "end"}]) %}
+    {% for c in touched %}
+    <tr>
+      <td><span class="ui-mono">{{ c.name }}</span></td>
+      <td>{{ ui.ident(c.path) }}{% if c.type %} <span class="ui-text-caption">{{ c.type }}</span>{% endif %}</td>
+      <td>{% for op in c.operations %}{{ ui.badge(op, "warning" if op == "fix" else "neutral", outline=op == "read") }} {% endfor %}</td>
+      <td class="ui-end ui-number ui-mono">{{ c.steps | join(", ") }}</td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+  {% endif %}
+</div>
+{% endblock %}

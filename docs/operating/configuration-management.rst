@@ -10,11 +10,19 @@ What a run records
 ------------------
 
 The closure
-   The script and every ``core.rst`` and import it loaded, as checked in on
-   the workspace's branch (edits not yet committed run only in
-   :doc:`scratch`), copied into the run's ``closure/`` folder and hashed.
-   Changing any of those files later doesn't change what the run says it
-   ran.
+   The script and every ``core.rst`` and import it loaded, as they were
+   queued, copied into the run's ``closure/`` folder and hashed. Changing
+   any of those files later doesn't change what the run says it ran. The
+   hash covers the whole text, prose included; only line endings don't
+   count, so a Windows checkout (CRLF) is the same closure as LF.
+
+Where the files came from
+   The commit the workspace's branch had checked out, and which files
+   (``source``): ``in work`` (as on disk), ``checked in`` (as committed) or
+   ``uploaded`` (sent by a client or the API). A run whose files had edits
+   that weren't committed lists them (``edited``), and its page says so.
+   That is provenance only: the closure is what ran, and a run with edits
+   counts the same as one without.
 
 The variation
    Its name and the values it bound.
@@ -47,6 +55,10 @@ The **identity** of a run is a hash of:
 Two runs with the same identity ran the same test text, the same way, on the
 same software, in an environment that reported the same facts. The run page
 shows the identity in its details.
+
+Adding to a report leaves out what already passed there, but only for the
+same closure: once a script or a file it loads changes, its passed
+combinations are offered again.
 
 Reruns
 ------

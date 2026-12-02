@@ -17,6 +17,15 @@
   {% set warning_count = diagnostic_warnings | length %}
   <div class="ed-head"{% if not queueable %} data-ed-run-why="{{ 'Fix its errors first: it can\'t run as it is' if closure else 'Only scripts run' }}"{% endif %}>
   {{ ui.breadcrumbs(crumbs) }}
+  {#- Edits that aren't checked in (partials/in_work.html): known already for the checked-in and changes views,
+      else asked for once the file shows #}
+  {% set variation_name = variation.name if variation else None %}
+  {%- if in_work is none %}
+  <span hx-get="{{ url_for('workspace.in_work', id=workspace.id, path=path, variation=variation_name, report=target or None) }}"
+        hx-trigger="load" hx-target="this" hx-swap="outerHTML"></span>
+  {%- else %}
+  {% include "partials/in_work.html" %}
+  {%- endif %}
   {%- if error_count or warning_count %}
   {% set summary = [] %}
   {% if error_count %}{% set _ = summary.append(error_count ~ (" error" if error_count == 1 else " errors")) %}{% endif %}
@@ -108,19 +117,21 @@
       </form>
 
       {% if client_mode %}
-      <form method="get" action="{{ central_url('/runner/new') }}" class="ed-run-choice">
+      <form method="post" action="{{ url_for('jobqueue.stage') }}" class="ed-run-choice">
         <h3 class="ed-run-choice__title">Queue in a report</h3>
-        <p class="ed-dialog__note ui-muted">On the central server, from what is pushed: push {{ workspace.id }} first.</p>
+        <p class="ed-dialog__note ui-muted">On the central server, with the files {{ "as checked in" if files == "checked in" else "as they are on disk" }}: they're sent there, and its next page picks the report, environments, versions and variations.</p>
         <input type="hidden" name="workspace" value="{{ workspace.id }}">
         <input type="hidden" name="script" value="{{ path }}">
+        <input type="hidden" name="files" value="{{ 'checked in' if files == 'checked in' else 'in work' }}">
         <div class="ui-row">{{ ui.button("Queue on the central server…", variant="primary", icon="play", type="submit") }}</div>
       </form>
       {% else %}
       <form method="get" action="{{ url_for('jobqueue.new') }}" class="ed-run-choice">
         <h3 class="ed-run-choice__title">Queue in a report</h3>
-        <p class="ed-dialog__note ui-muted">From what is checked in. The next page picks environments, versions and variations.</p>
+        <p class="ed-dialog__note ui-muted">With the files {{ "as checked in" if files == "checked in" else "as they are on disk" }}. The next page picks environments, versions and variations.</p>
         <input type="hidden" name="workspace" value="{{ workspace.id }}">
         <input type="hidden" name="script" value="{{ path }}">
+        <input type="hidden" name="files" value="{{ 'checked in' if files == 'checked in' else 'in work' }}">
         {%- if reports %}
         {% set options = [("", "a new report")] %}
         {% for r in reports %}{% set _ = options.append((r.id, r.name or r.id[:8])) %}{% endfor %}
@@ -136,15 +147,6 @@
   </dialog>
   {% endif %}
 
-  {#- Edits that aren't checked in (partials/in_work.html): known already for the checked-in and changes views,
-      else asked for once the file shows #}
-  {% set variation_name = variation.name if variation else None %}
-  {% if in_work is none %}
-  <div hx-get="{{ url_for('workspace.in_work', id=workspace.id, path=path, variation=variation_name, report=target or None) }}"
-       hx-trigger="load" hx-target="this" hx-swap="outerHTML"></div>
-  {% else %}
-  {% include "partials/in_work.html" %}
-  {% endif %}
 
   {% if error_count or warning_count %}
   <dialog class="ed-dialog ed-findings-dialog" data-ed-findings-dialog aria-labelledby="ed-findings-title">

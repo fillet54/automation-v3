@@ -19,9 +19,15 @@ page says so and offers three views:
 **Changes**
    What the edits change, file by file.
 
-Reports run only what is checked in: **Queue…** builds from the committed
-files, says which scripts have edits it is leaving out, and won't take a
-script that isn't committed at all. Scratch is where in-work files run.
+The page shows this as an **Edited** badge beside the file's name; it
+opens a dialog listing the edited files, with the switch between the three
+views. Nothing on the page moves when it appears.
+
+Reports take in-work files too. **Queue…** builds from the files as they
+are on disk by default, marks each script with edits, and offers **Files: as
+committed** to leave the edits out (a script that was never committed is
+then skipped). Each run notes the commit its files sat on and which of them
+had edits; see :doc:`configuration-management`.
 
 Running in scratch
 ------------------
@@ -40,7 +46,6 @@ finished ones.
 How it differs from a report
 ----------------------------
 
-- Scratch runs may use files that were never committed.
 - They never appear in a report or a rollup.
 - There is one scratch space. On a central server each run belongs to
   whoever ran it: **Scratch** shows your runs (**Everyone** shows the

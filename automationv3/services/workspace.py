@@ -103,8 +103,8 @@ def is_binary(path, sample_length=8000):
 
 
 # Checked in and in work. A workspace's files on disk may have edits that
-# aren't committed: scratch runs use them as they are, reports only what
-# is checked in (the branch's HEAD).
+# aren't committed: scratch runs and reports use them as they are, unless
+# asked for the files as checked in (the branch's HEAD).
 
 
 def head_commit(root):
@@ -217,6 +217,15 @@ class LocalWorktrees:
         """The commit branch `name` has checked out, or None"""
         root = self.root(name)
         return head_commit(root) if root else None
+
+    def has_commit(self, commit):
+        """Whether the worktrees' repository holds `commit`"""
+        for root in self.branches().values():
+            try:
+                return bool(commit) and repo.has_commit(repo.open_repo(root), commit)
+            except repo.GitError:
+                return False
+        return False
 
     def refresh(self, name=None):
         """Worktrees are always current"""

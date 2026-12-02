@@ -190,6 +190,15 @@ class CentralClient:
             "uut_versions": uut_versions or {}, "device": device or device_name()})
         return response.json()["runs"]
 
+    def stage(self, workspace, scripts, files, committed, edited=(), commit=None, device=None):
+        """Stage files to queue into a report: `files` as on disk, `committed`
+        as committed. Returns {id, url}: the central server's queue dialog on
+        them."""
+        return self.call("POST", "/uploads", {
+            "workspace": workspace, "scripts": list(scripts), "files": files,
+            "committed": committed, "edited": sorted(edited), "commit": commit,
+            "device": device or device_name()}).json()
+
     def run(self, run_id):
         return self.call("GET", f"/scratch/{run_id}").json()
 
@@ -226,6 +235,19 @@ def upload_files(root, scripts):
         files.update(closure.files)
     if errors:
         raise ClientError("\n".join(errors))
+    return files
+
+
+def committed_files(root, scripts):
+    """The files of `scripts`' closures as committed (`root` is the checked-in
+    folder, or None if nothing is): what there is, errors and all, leaving out
+    scripts that were never committed"""
+    files = {}
+    for script in scripts if root is not None else ():
+        try:
+            files.update(resolve(root, script).files)
+        except FileNotFoundError:
+            continue
     return files
 
 
